@@ -1,0 +1,303 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { temp, config, plan, validatePlan, type Adapter, type Request, type Run } from '../src/model.ts'
+import { Store } from '../src/store.ts'
+import { Engine } from '../src/engine.ts'
+import { integrate } from '../src/workspace.ts'
+import { resetTime } from '../src/routing.ts'
+
+// Non-Git fixtures live under the project's ignored temp directory.
+process.env.GIT_CEILING_DIRECTORIES = temp
+
+const spec = {
+  goal: 'Change module',
+  nonGoals: [],
+  facts: [],
+  acceptance: [{ statement: 'works', source: 'user' }],
+  simple: false,
+  singleFile: 'a.txt',
+  questions: [],
+  risks: [],
+}
+const task = (id: string, path: string, depends: string[] = []) => ({
+  id,
+  goal: id,
+  owned_paths: [path],
+  depends,
+  kind: 'implement',
+  provider: null,
+  contract: '',
+})
+const approve = { verdict: 'approve', task: '', report: 'Verified', instructions: '' }
+class MockAdapter implements Adapter {
+  requests: Request[] = []
+  respond: (q: Request) => any
+  constructor(fn: (q: Request) => any) {
+    this.respond = fn
+  }
+  async doctor() {
+    return 'OK'
+  }
+  async execute(q: Request) {
+    this.requests.push(q)
+    q.emit({ type: 'session', value: q.resume ?? 's' + this.requests.length })
+    const result = await this.respond(q)
+    return typeof result === 'string' ? result : JSON.stringify(result)
+  }
+}
+async function setup(ctx: TestContext, fn: (q: Request) => any) {
+  mkdirSync(temp, { recursive: true })
+  const path = mkdtempSync(join(temp, 'test-'))
+  const workspace = join(path, 'repo')
+  mkdirSync(workspace)
+  const mock = new MockAdapter(fn)
+  const cfg = config()
+  cfg.worktrees = false
+  const store = new Store(join(path, 'db.sqlite'))
+  const engine = new Engine(store, cfg, mock)
+  await engine.start()
+  ctx.after(async () => {
+    await engine.stop()
+    store.db.close()
+  })
+  const start = () => engine.submit({ workspace_path: workspace, raw_prompt: 'Change module' })
+  return { engine, store, cfg, mock, start, workspace }
+}
+async function until(r: Run, status: Run['status']) {
+  for (let i = 0; i < 500 && r.status !== status; i++) await sleep(10)
+  assert.equal(r.status, status, JSON.stringify(r.gates.at(-1)))
+}
+function answer(engine: Engine, r: Run, kind: string, value: string) {
+  const gate = r.gates.at(-1)!
+  assert.equal(gate.kind, kind)
+  engine.answer(r, gate.id, value)
+}
+test('clarify → approval → parallel writers + path lock → 429 → handoff → revise → review', async (ctx) => {
+  let intake = 0,
+    review = 0,
+    concurrent = 0,
+    peak = 0
+  const active = new Set<string>()
+  const { engine, store, mock, start, cfg } = await setup(ctx, async (q) => {
+    if (q.stage === 'intake') return { ...spec, questions: intake++ ? [] : ['Which target?'] }
+    assert.match(q.prompt, /My answer/)
+    if (q.stage === 'plan')
+      return {
+        tasks: [task('a', 'lib'), task('b', 'LIB/b'), task('c', 'other'), task('d', 'd', ['a', 'c'])],
+        blockers: ['Risk'],
+        risks: [],
+      }
+    if (q.stage === 'review')
+      return review++ ? approve : { ...approve, verdict: 'revise', task: 'a', instructions: 'check a' }
+    if (q.task === 'a' && q.provider === 'codex') throw Error('429 retry after 15m')
+    if (q.task === 'a' && !q.resume) assert.match(q.prompt, /HandoffBrief/)
+    if (q.task === 'b') assert(!active.has('a'))
+    if (q.task === 'd') assert(!active.has('c') && !active.has('a'))
+    active.add(q.task!)
+    peak = Math.max(peak, ++concurrent)
+    await sleep(30)
+    concurrent--
+    active.delete(q.task!)
+    return 'finished'
+  })
+  cfg.maxWorkers = 2
+  const r = start()
+  await until(r, 'waiting')
+  answer(engine, r, 'clarification', 'My answer')
+  await until(r, 'waiting')
+  answer(engine, r, 'approval', 'approve')
+  await until(r, 'completed')
+  assert.equal(peak, 2)
+  assert.equal(r.tasks.length, 4)
+  assert.equal(r.revisions, 1)
+  const a = r.attempts.filter((x) => x.task === 'a')
+  assert.equal(a.length, 3)
+  assert.equal(a[2].resume, a[1].session)
+  assert.equal(a[1].provider, 'claude')
+  assert(store.health.codex.cooldown_until > Date.now())
+  assert.equal(mock.requests.at(-1)?.provider, 'agy')
+  const events = store.replay(0, r.id)
+  assert.deepEqual(store.replay(events[2].seq, r.id), events.slice(3))
+  assert.deepEqual(store.all()[0].report, r.report)
+})
+test('schema repair resumes once, fast path, reviewer handoff and manual session reuse', async (ctx) => {
+  let first = true,
+    reviews = 0
+  const { engine, start, mock } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') {
+      if (first) {
+        first = false
+        return 'broken'
+      }
+      return { ...spec, simple: true }
+    }
+    if (q.stage === 'review') return reviews++ ? approve : { ...approve, verdict: 'handoff', task: 'main' }
+    return 'worker'
+  })
+  const r = start()
+  await until(r, 'completed')
+  assert.equal(mock.requests[1].resume, 's1')
+  assert.equal(
+    r.stages.some((s) => s.stage === 'plan'),
+    false,
+  )
+  assert.equal(r.tasks[0].handoffs, 1)
+  const previous = r.attempts.findLast((a) => a.task)!
+  engine.manual(r, 'main', 'resume', 'Check again')
+  await until(r, 'completed')
+  assert.equal(r.attempts.findLast((a) => a.task)?.resume, previous.session)
+  engine.manual(r, 'main', 'handoff', 'Finish it', 'agy')
+  await until(r, 'completed')
+  assert.equal(r.attempts.findLast((a) => a.task)?.provider, 'agy')
+})
+test('cooldown persists and wakes after restart or manual clear', async (ctx) => {
+  const { engine, store, cfg, mock, start } = await setup(ctx, (q) =>
+    q.stage === 'intake' ? { ...spec, simple: true } : q.stage === 'review' ? approve : 'ok',
+  )
+  for (const h of Object.values(store.health)) h.cooldown_until = Date.now() + 60000
+  const r = start()
+  await until(r, 'cooldown')
+  await engine.stop()
+  const second = new Engine(store, cfg, mock)
+  await second.start()
+  const restored = second.get(r.id)
+  assert.equal(restored.status, 'cooldown')
+  second.clear('codex')
+  await until(restored, 'completed')
+  for (const h of Object.values(store.health)) h.cooldown_until = Date.now() + 100
+  const auto = second.submit({ workspace_path: r.workspace_path, raw_prompt: 'auto' })
+  await until(auto, 'completed')
+  await second.stop()
+  assert.equal(resetTime('429 retry after 300h', 0, 0), 86400000)
+  assert.deepEqual(
+    [0, 1, 2, 3].map((n) => resetTime('quota', n, 0)),
+    [900000, 1800000, 3600000, 3600000],
+  )
+})
+test('an old approval cannot restore full automation after it is disabled', async (ctx) => {
+  const { engine, workspace, cfg, mock } = await setup(ctx, () => ({
+    ...spec, simple: true, risks: ['Confirm scope'],
+  }))
+  cfg.allowFullAuto = true
+  const r = engine.submit({ workspace_path: workspace, raw_prompt: 'Change module', permission: 'full_auto' })
+  await until(r, 'waiting')
+  cfg.allowFullAuto = false
+  answer(engine, r, 'approval', 'approve')
+  await until(r, 'waiting')
+  assert.match(r.gates.at(-1)!.message, /disabled/)
+  assert.equal(mock.requests.length, 1)
+})
+
+test('invalid dependencies, ownership traversal and oversized plans fail validation', () => {
+  for (const tasks of [
+    [task('a', 'x', ['a'])],
+    [task('a', 'x', ['b'])],
+    [task('a', '../x')],
+    [task('a', 'C:\\bad')],
+    Array(9).fill(task('a', 'x')),
+  ]) {
+    assert.throws(() => validatePlan(plan.parse({ tasks, risks: [], blockers: [] }), temp))
+  }
+})
+
+test('stopping during a worker resumes the recorded session and preserves a pending escalation', async (ctx) => {
+  let reviews = 0
+  const { engine, store, cfg, mock, start } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return { ...spec, simple: true }
+    if (q.stage === 'review')
+      return reviews++ ? approve : { ...approve, verdict: 'escalate', instructions: 'Confirm target' }
+    if (q.resume) return 'continued'
+    return new Promise((_, fail) => q.signal.addEventListener('abort', () => fail(Error('stop'))))
+  })
+  const r = start()
+  while (!r.attempts.some((a) => a.task)) await sleep(10)
+  const session = store.all()[0].attempts.at(-1)?.session
+  assert(session)
+  await engine.stop()
+  const recovering = new Engine(store, cfg, mock)
+  await recovering.start()
+  const resumed = recovering.get(r.id)
+  await until(resumed, 'waiting')
+  assert.equal(resumed.attempts.findLast((x) => x.task)?.resume, session)
+  assert.equal(resumed.attempts.filter((x) => x.task).length, 2)
+  await recovering.stop()
+  const restored = new Engine(store, cfg, mock)
+  await restored.start()
+  const waiting = restored.get(r.id)
+  answer(restored, waiting, 'escalation', 'Target confirmed')
+  await until(waiting, 'completed')
+  assert.match(mock.requests.at(-1)!.prompt, /Target confirmed/)
+  await restored.stop()
+})
+
+test('second malformed response pauses, unavailable CLIs are skipped, approval cannot be bypassed', async (ctx) => {
+  const { engine, store, start } = await setup(ctx, () => 'invalid output')
+  store.health.agy.available = false
+  const r = start()
+  await until(r, 'waiting')
+  assert.equal(r.gates[0].kind, 'escalation')
+  assert.equal(r.attempts.length, 2)
+  assert(r.attempts.every((a) => a.provider === 'claude'))
+  assert.equal(r.attempts[1].resume, r.attempts[0].session)
+  assert.throws(() => engine.merge(r), /approval/)
+})
+
+test('two consecutive failures open the circuit and transfer only compact evidence', async (ctx) => {
+  const { engine, store, start, mock } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return { ...spec, simple: true }
+    if (q.stage === 'review') return approve
+    if (q.provider === 'codex') {
+      writeFileSync(join(q.cwd, 'a.txt'), 'partial')
+      q.emit({ type: 'text', value: 'long private history' })
+      throw Error('transient failure')
+    }
+    return 'continued'
+  })
+  const r = start()
+  await until(r, 'completed')
+  assert.equal(r.tasks[0].handoffs, 1)
+  assert(store.health.codex.cooldown_until > Date.now())
+  const handoff = mock.requests.find((q) => q.stage === 'work' && q.provider === 'claude')!
+  assert.match(handoff.prompt, /transient failure/)
+  assert.match(handoff.prompt, /A a.txt/)
+  assert.doesNotMatch(handoff.prompt, /long private history/)
+  assert.equal(handoff.resume, undefined)
+  assert.equal(handoff.cwd, r.workspace_path)
+  engine.clear('codex')
+  assert.equal(store.health.codex.cooldown_until, 0)
+})
+test('parallel Git branches, dry run, conflict, merge confirmation and cleanup', async (ctx) => {
+  const { engine, start, cfg, workspace } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return spec
+    if (q.stage === 'plan') return { tasks: [task('a', 'a'), task('b', 'b')], blockers: [], risks: [] }
+    if (q.stage === 'review') return approve
+    writeFileSync(join(q.cwd, q.task!), q.task!)
+    return 'ok'
+  })
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace })
+  git('init', '-b', 'main')
+  git('config', 'user.email', 'test@example.test')
+  git('config', 'user.name', 'Orca Test')
+  git('commit', '--allow-empty', '-m', 'base')
+  cfg.worktrees = true
+  const r = start()
+  await until(r, 'waiting')
+  assert.equal(r.gates.at(-1)?.kind, 'merge_confirm', r.gates.at(-1)?.message)
+  const head = git('rev-parse', 'HEAD').toString()
+  assert(integrate(r))
+  assert(!existsSync(join(workspace, 'a')))
+  assert.equal(git('rev-parse', 'HEAD').toString(), head)
+  writeFileSync(join(workspace, 'a'), 'different')
+  git('add', 'a')
+  git('commit', '-m', 'conflict')
+  assert.throws(() => integrate(r), /CONFLICT/)
+  git('revert', '--no-edit', 'HEAD')
+  answer(engine, r, 'merge_confirm', 'merge')
+  assert.equal(readFileSync(join(workspace, 'b'), 'utf8'), 'b')
+  engine.clean(r)
+  assert(!existsSync(r.tasks[0].cwd))
+})

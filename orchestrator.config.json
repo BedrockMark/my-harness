@@ -1,0 +1,27 @@
+{
+  "port": 4789,
+  "maxWorkers": 3,
+  "maxFailures": 2,
+  "maxHandoffs": 2,
+  "maxRevisions": 2,
+  "controlTimeoutMs": 180000,
+  "workerTimeoutMs": 1200000,
+  "fastPath": true,
+  "approveRisks": true,
+  "worktrees": true,
+  "crossReview": true,
+  "autoMerge": false,
+  "allowFullAuto": false,
+  "permission": "workspace_write",
+  "routes": {
+    "intake": ["agy", "claude", "codex"],
+    "plan": ["claude", "codex", "agy"],
+    "implement": ["codex", "claude", "agy"],
+    "review": ["claude", "codex", "agy"]
+  },
+  "providers": {
+    "agy": { "enabled": true, "command": "agy", "model": "", "allowApiKey": false },
+    "claude": { "enabled": true, "command": "claude", "model": "", "allowApiKey": false },
+    "codex": { "enabled": true, "command": "codex", "model": "", "allowApiKey": false }
+  }
+}

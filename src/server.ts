@@ -1,0 +1,217 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { root, vendor } from './model.ts'
+import { Engine } from './engine.ts'
+import type { Event } from './store.ts'
+import { changes, integrate } from './workspace.ts'
+
+const assets: Record<string, string> = {
+  'index.html': 'text/html',
+  'app.js': 'text/javascript',
+  'style.css': 'text/css',
+  'font.css': 'text/css',
+  'OFL.txt': 'text/plain',
+}
+function stream(engine: Engine, res: ServerResponse, id: string, after: number) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  })
+  res.write('retry: 1500\n\n')
+  const { store } = engine
+  let paused = false
+  function send(e: Event) {
+    if (paused || e.seq <= after || (id && e.run !== id)) return
+    after = e.seq
+    if (!res.write('id: ' + e.seq + '\ndata: ' + JSON.stringify(e) + '\n\n')) {
+      paused = true
+      res.once('drain', replay)
+    }
+  }
+  function replay() {
+    paused = false
+    for (;;) {
+      const batch = store.replay(after, id)
+      for (const e of batch) send(e)
+      if (paused || batch.length < 500) break
+    }
+  }
+  const timer = setInterval(() => {
+    if (!paused) res.write(': ping\n\n')
+  }, 15000)
+  res.on('close', () => {
+    clearInterval(timer)
+    store.bus.off('event', send)
+  })
+  store.bus.on('event', send)
+  replay()
+}
+async function body(req: IncomingMessage) {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    total += chunk.length
+    if (total > 1024 * 1024) throw Error('Request too large')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+}
+export function controlServer(engine: Engine, restart?: () => Promise<void>) {
+  let ready = false,
+    closing = false
+  const server = createServer(async (req, res) => {
+    const json = (data: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify(data))
+    }
+    try {
+      const host = '127.0.0.1:' + req.socket.localPort
+      const origin = 'http://' + host
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      )
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      if (
+        req.headers.host !== host ||
+        (req.headers.origin && req.headers.origin !== origin) ||
+        (req.method !== 'GET' && (req.method !== 'POST' || req.headers['x-orca'] !== '1'))
+      )
+        return json({ error: 'Local requests only' }, 403)
+      const url = new URL(req.url!, origin)
+      const path = url.pathname,
+        get = req.method === 'GET'
+      const file = path === '/' ? 'index.html' : path.slice(1)
+      if (get && Object.hasOwn(assets, file)) {
+        res.setHeader('Content-Type', assets[file] + '; charset=utf-8')
+        return res.end(readFileSync(join(root, 'web', file)))
+      }
+      if (get && path === '/api/status')
+        return json({
+          app: 'orca',
+          ready,
+          pid: process.pid,
+          workspace: root,
+          health: engine.store.health,
+          allowFullAuto: engine.cfg.allowFullAuto,
+          maxWorkers: engine.cfg.maxWorkers,
+          fastPath: engine.cfg.fastPath,
+          permission: engine.cfg.permission,
+        })
+      if (!get && path === '/api/stop') {
+        res.once('finish', shutdown)
+        return json({ stopping: true })
+      }
+      if (!get && path === '/api/restart' && restart && !closing) {
+        res.once('finish', () => {
+          void shutdown().then(restart)
+        })
+        return json({ restarting: true })
+      }
+      if (!ready || closing) return json({ error: 'Daemon starting or stopping' }, 503)
+      const data = get ? {} : await body(req)
+      if (get && path === '/api/events') {
+        const after = z.coerce
+          .number()
+          .int()
+          .nonnegative()
+          .parse(req.headers['last-event-id'] ?? url.searchParams.get('afterSeq') ?? 0)
+        return stream(engine, res, url.searchParams.get('run') ?? '', after)
+      }
+      if (!get && path === '/api/doctor') return json(await engine.doctor())
+      if (!get && path === '/api/clear') {
+        engine.clear(vendor.parse(data.provider))
+        return json(engine.store.health)
+      }
+      if (path === '/api/runs') {
+        if (!get) return json(engine.submit(data), 201)
+        return json(
+          [...engine.runs.values()]
+            .sort((a, b) => b.created - a.created)
+            .map((r) => ({
+              id: r.id,
+              raw_prompt: r.raw_prompt.slice(0, 150),
+              workspace_path: r.workspace_path,
+              status: r.status,
+              stage: r.stage,
+              created: r.created,
+              updated: r.updated,
+              gate: r.status === 'waiting' ? r.gates.at(-1)?.kind : undefined,
+            })),
+        )
+      }
+      const match = /^\/api\/runs\/([\w-]+)(?:\/([a-z]+))?$/.exec(path)
+      if (!match) return json({ error: 'Unknown route' }, 404)
+      const [, id, action] = match,
+        r = engine.get(id)
+      if (get && !action) return json(r)
+      if (get && action === 'diff')
+        return json(
+          r.tasks.map((t) => ({
+            task: t.id,
+            branch: t.branch,
+            ...(t.result && t.status === 'done' ? t.result : changes(t)),
+          })),
+        )
+      if (get && action === 'preflight') return json({ head: integrate(r) })
+      if (get) return json({ error: 'Unknown action' }, 404)
+      switch (action) {
+        case 'abort':
+          engine.abort(r)
+          break
+        case 'gate':
+          engine.answer(r, z.string().parse(data.id), z.string().trim().min(1).parse(data.answer))
+          break
+        case 'resume':
+        case 'handoff':
+          engine.manual(
+            r,
+            z.string().parse(data.task),
+            action,
+            z.string().trim().min(1).parse(data.note),
+            vendor.optional().parse(data.provider),
+          )
+          break
+        case 'merge':
+          engine.merge(r)
+          break
+        case 'cleanup':
+          engine.clean(r)
+          break
+        default:
+          return json({ error: 'Unknown action' }, 404)
+      }
+      json(r)
+    } catch (e) {
+      if (!res.headersSent) json({ error: e instanceof Error ? e.message : String(e) }, 400)
+      else res.destroy()
+    }
+  })
+  let starting: Promise<void>
+  async function listen() {
+    await new Promise<void>((ok, fail) => {
+      server.once('error', fail)
+      server.listen(engine.cfg.port, '127.0.0.1', () => {
+        server.off('error', fail)
+        ok()
+      })
+    })
+    starting = engine.start()
+    await starting
+    ready = true
+  }
+  async function shutdown() {
+    if (closing) return
+    closing = true
+    ready = false
+    server.close()
+    server.closeAllConnections()
+    await starting
+    await engine.stop()
+    engine.store.db.close()
+  }
+  return { server, listen, shutdown }
+}

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Orca · Local runs</title>
+    <link rel="stylesheet" href="/font.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong class="word">Orca</strong><span class="divider"></span>Local console
+      <span class="fill"></span>
+      <button id="daemon">
+        <i id="led"></i><span id="online">Connecting</span> <span aria-hidden="true">⌄</span>
+      </button>
+    </header>
+    <div id="layout">
+      <aside>
+        <button id="new" class="primary ts-button"><span aria-hidden="true">＋</span> New run</button>
+        <div class="row">
+          <h2>Runs <span id="count"></span></h2>
+          <select id="filter" aria-label="Filter runs">
+            <option value="">All</option>
+            <option>waiting</option>
+            <option>running</option>
+            <option>cooldown</option>
+            <option>completed</option>
+            <option>aborted</option>
+          </select>
+        </div>
+        <nav id="queue" aria-label="Run history"></nav>
+        <section class="providers">
+          <div class="row">
+            <h2>Providers</h2>
+            <button id="doctor" title="Check installation and sign-in">Check</button>
+          </div>
+          <div id="health"></div>
+        </section>
+      </aside>
+      <main>
+        <button id="back">‹ Runs &amp; providers</button>
+        <form id="create">
+          <h1 class="ts-title">New run</h1>
+          <label for="workspace">Workspace</label>
+          <input
+            id="workspace"
+            name="workspace_path"
+            required
+            spellcheck="false"
+            placeholder="Absolute folder path"
+          />
+          <label for="prompt">Task</label>
+          <textarea
+            id="prompt"
+            name="raw_prompt"
+            placeholder="Describe the change and how to verify it…"
+            required
+            rows="7"
+          ></textarea>
+          <div class="settings">
+            <label
+              >Preferred provider<select name="provider">
+                <option value="">Automatic</option>
+                <option>codex</option>
+                <option>claude</option>
+                <option>agy</option>
+              </select></label
+            >
+            <label
+              >Worker access<select name="permission" id="permission">
+                <option value="workspace_write">Workspace write</option>
+                <option value="readonly">Read only</option>
+              </select></label
+            >
+          </div>
+          <div class="row launch">
+            <label
+              ><input type="checkbox" id="fast" /> Fast path
+              <small>Skip planning for simple single-file tasks</small></label
+            >
+            <button id="launch" class="primary ts-button" type="submit">
+              Start run <span aria-hidden="true">↵</span>
+            </button>
+          </div>
+          <section id="flow" aria-label="Run stages">
+            <div><b>Intake</b><small>Clarify scope</small></div>
+            <div><b>Plan</b><small>Assign paths</small></div>
+            <div><b>Work</b><small id="capacity">Run tasks</small></div>
+            <div><b>Review</b><small>Verify results</small></div>
+          </section>
+        </form>
+        <article id="detail" hidden>
+          <div id="heading"></div>
+          <div id="gate"></div>
+          <div id="report"></div>
+          <div class="tabs" role="group" aria-label="Run views">
+            <button data-tab="tasks">Tasks</button>
+            <button data-tab="events">Activity</button>
+            <button data-tab="changes">Changes</button>
+            <button data-tab="history">History</button>
+          </div>
+          <section id="tasks"></section>
+          <section id="events" hidden><div id="log"></div></section>
+          <section id="changes" hidden></section>
+          <section id="history" hidden></section>
+        </article>
+      </main>
+    </div>
+    <dialog id="dialog">
+      <form id="action">
+        <h2 id="title"></h2>
+        <div id="fields"></div>
+        <div class="actions">
+          <button type="button" id="cancel">Cancel</button><button id="confirm" class="primary">Confirm</button>
+        </div>
+        <p id="problem" role="alert"></p>
+      </form>
+    </dialog>
+    <div role="status" id="notice" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,111 @@
+# Orca
+
+Run Claude Code, Codex and Antigravity CLI from one local Windows 11 console.
+The browser and CLI share one daemon, one SQLite database and one event log.
+
+## Start
+
+Install Node.js 24, pnpm and Git. Sign in to at least one supported CLI with a subscription.
+For parallel Git writes, use a repository with an initial commit and a configured Git identity.
+
+~~~powershell
+pnpm install --frozen-lockfile
+pnpm orca start
+pnpm orca doctor
+~~~
+
+Open [the console](http://127.0.0.1:4789). Choose an absolute workspace path.
+Describe the task and start the run. The terminal can also start a run.
+
+~~~powershell
+pnpm orca run "Add a test for empty input" --workspace E:\work\demo --watch
+pnpm orca list
+pnpm orca status
+~~~
+
+Most commands start the daemon if needed. Status and stop leave a stopped daemon alone.
+Use the daemon menu in the browser to reload configuration or stop the service.
+After a full stop, use `pnpm orca start` to serve the page again.
+Use `pnpm start` for a foreground daemon.
+
+## Supervise a run
+
+Copy the run ID from the console or terminal. Replace RUN and TASK below.
+Use `--watch` in an interactive terminal to answer gates.
+For long prompts, pipe UTF-8 text to `pnpm orca run` and attach a watcher separately.
+
+~~~powershell
+pnpm orca show RUN
+pnpm orca watch RUN --afterSeq 0
+pnpm orca gate RUN "Use the existing CSV format"
+pnpm orca gate RUN approve
+pnpm orca resume RUN TASK "Check the empty case too"
+pnpm orca handoff RUN TASK "Finish the remaining checks" --provider claude
+pnpm orca clear codex
+pnpm orca abort RUN
+~~~
+
+- Intake can ask for clarification twice. Simple single-file work can skip planning.
+- Planning validates 1–8 tasks. Dependencies must exist and form a DAG.
+  Risks and blockers pause work. Answer with approve or reject.
+- Workers default to workspace write access. Each retry creates a new attempt.
+  A failed provider can cool down. The scheduler resumes at the earliest reset.
+- Review prefers another provider. It can approve, request revision, hand off or escalate.
+  Answer an escalation with a decision. Reject aborts the run.
+- Follow up or hand off when workers are idle. This reopens review.
+  Merged and cleaned worktrees are final.
+
+## Inspect changes
+
+~~~powershell
+pnpm orca diff RUN
+pnpm orca preflight RUN
+pnpm orca merge RUN
+pnpm orca cleanup RUN
+~~~
+
+Parallel Git writers get separate branches based on HEAD.
+Commit any input changes the workers should see first.
+Each worker commits its own paths locally. Dependent writers receive completed dependency commits.
+Preflight uses Git merge-tree and temporary commit objects. It leaves the target branch and files unchanged.
+Merge needs a clean target and unchanged reviewed trees. Resolve conflicts before retrying.
+At merge confirmation, choose merge, skip or reject. Skip keeps the branches for later.
+Cleanup removes clean worktrees and deletes merged temporary branches. Unmerged branches remain.
+
+Single writers run in place. Without worktrees, overlapping path prefixes and wildcards serialize.
+Non-Git reports use file size and modification time within owned paths.
+Path locks coordinate workers. They cannot contain an uncooperative process.
+Abort stops execution. Existing edits remain on disk.
+
+## Configure
+
+Edit [orchestrator.config.json](orchestrator.config.json). Run `pnpm orca restart` to reload.
+After changing the port, stop the daemon from the existing console and start it again.
+
+- Use --fast or --no-fast, --provider agy|claude|codex and --permission readonly|workspace_write|full_auto per run.
+  Full automation requires allowFullAuto in the configuration.
+- Override provider command, model, enabled or allowApiKey under providers.
+  By default, the four API key variables in the spec are stripped.
+  Opting in only passes through that provider's variables. Check the CLI's own account and billing settings.
+- Set routes by stage or task kind. Research and large_context inherit intake.
+  Architecture, refactor and complex_debug inherit plan. Other worker kinds inherit implement.
+- Windows npm shims resolve to the JS entry point. Prompts go through UTF-8 stdin.
+  The installed agy build uses -p= with stream-json input and output. Resume uses --resume.
+  Codex uses exec resume. Claude uses --resume.
+- The daemon binds to 127.0.0.1. Use it only with trusted local users and workspaces.
+  Provider CLIs receive task context, selected file changes and prompts.
+  SQLite stores run details, session IDs and stream events in .temp/orca.sqlite.
+  Schema files and worktrees live under .temp. Keep that directory private.
+
+## Check the implementation
+
+~~~powershell
+pnpm check
+pnpm test
+~~~
+
+Tests use mock providers, local Git fixtures, a loopback HTTP server and disposable child processes.
+They do not send model requests. Tests and runtime data stay under .temp.
+
+GET /api/events?run=RUN&afterSeq=SEQ replays the event stream.
+EventSource reconnects with Last-Event-ID. POST requests require the X-Orca header set to 1.

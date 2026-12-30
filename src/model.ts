@@ -1,0 +1,240 @@
+import { z } from 'zod'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { resolve, relative, isAbsolute } from 'node:path'
+
+export const root = fileURLToPath(new URL('../', import.meta.url))
+export const temp = resolve(root, '.temp')
+export const names = ['agy', 'claude', 'codex'] as const
+export const vendor = z.enum(names)
+export type Provider = z.infer<typeof vendor>
+const permission = z.enum(['readonly', 'workspace_write', 'full_auto'])
+export type Permission = z.infer<typeof permission>
+const positive = z.int().positive()
+const route = z.array(vendor).min(1)
+const settings = z.strictObject({
+  enabled: z.boolean(),
+  command: z.string().min(1),
+  model: z.string(),
+  allowApiKey: z.boolean(),
+})
+const configSchema = z.strictObject({
+  port: positive.max(65535),
+  maxWorkers: positive,
+  maxFailures: positive,
+  maxHandoffs: z.int().nonnegative(),
+  maxRevisions: z.int().nonnegative(),
+  workerTimeoutMs: positive,
+  controlTimeoutMs: positive,
+  fastPath: z.boolean(),
+  approveRisks: z.boolean(),
+  crossReview: z.boolean(),
+  worktrees: z.boolean(),
+  autoMerge: z.boolean(),
+  allowFullAuto: z.boolean(),
+  permission,
+  routes: z.record(z.string(), route).refine((r) => ['intake', 'plan', 'implement', 'review'].every((k) => r[k])),
+  providers: z.record(vendor, settings),
+})
+export type Config = z.infer<typeof configSchema>
+export function config(): Config {
+  return configSchema.parse(JSON.parse(readFileSync(resolve(root, 'orchestrator.config.json'), 'utf8')))
+}
+
+const text = z.string().trim().min(1)
+export const submission = z.strictObject({
+  raw_prompt: text,
+  workspace_path: text,
+  fastPath: z.boolean().optional(),
+  provider: vendor.optional(),
+  permission: permission.optional(),
+})
+export type Submission = z.infer<typeof submission>
+const sourced = z.strictObject({ statement: text, source: text })
+export const intake = z.strictObject({
+  goal: text,
+  nonGoals: z.array(sourced),
+  facts: z.array(sourced),
+  acceptance: z.array(sourced).min(1),
+  questions: z.array(text),
+  simple: z.boolean(),
+  singleFile: z.string(),
+  risks: z.array(text),
+})
+export const kinds = [
+  'research',
+  'large_context',
+  'architecture',
+  'refactor',
+  'complex_debug',
+  'implement',
+  'bugfix',
+  'test_write',
+  'script',
+] as const
+const node = z.strictObject({
+  id: text.regex(/^[a-zA-Z0-9_-]{1,48}$/),
+  goal: text,
+  kind: z.enum(kinds),
+  provider: vendor.nullable(),
+  depends: z.array(text),
+  owned_paths: z.array(text),
+  contract: z.string(),
+})
+export const plan = z.strictObject({
+  tasks: z.array(node).min(1).max(8),
+  blockers: z.array(text),
+  risks: z.array(text),
+})
+export const review = z.strictObject({
+  verdict: z.enum(['approve', 'revise', 'handoff', 'escalate']),
+  task: z.string(),
+  report: text,
+  instructions: z.string(),
+})
+export const controls = { intake, plan, review }
+export type Control = keyof typeof controls
+export type Stage = Control | 'work'
+export type Node = z.infer<typeof node>
+export type Spec = z.infer<typeof intake>
+export type Plan = z.infer<typeof plan>
+export type Verdict = z.infer<typeof review>
+export type Health = {
+  available: boolean
+  detail: string
+  failures: number
+  strikes: number
+  cooldown_until: number
+}
+export type Attempt = {
+  id: string
+  stage: Stage
+  task?: string
+  provider: Provider
+  session?: string
+  resume?: string
+  start: number
+  end?: number
+  output?: string
+  status: 'running' | 'done' | 'failed' | 'interrupted' | 'aborted'
+  error?: string
+}
+export type Change = { status: string; diff: string }
+export type Task = Node & {
+  status: 'pending' | 'running' | 'done' | 'cooldown' | 'aborted'
+  handoffs: number
+  cwd: string
+  branch?: string
+  base?: string
+  head?: string
+  cleaned?: boolean
+  result?: Change & { summary: string }
+  baseline?: Record<string, string>
+  next?: { mode: 'resume' | 'handoff' | 'retry'; note: string; provider?: Provider }
+}
+export type Gate = {
+  id: string
+  kind: 'clarification' | 'approval' | 'escalation' | 'merge_confirm'
+  message: string
+  opened: number
+  answer?: string
+  resolved?: number
+  task?: string
+}
+export type Run = Submission & {
+  id: string
+  created: number
+  updated: number
+  stage: Stage
+  stages: { stage: Stage; start: number }[]
+  status: 'running' | 'waiting' | 'cooldown' | 'completed' | 'aborted'
+  permission: Permission
+  replies: string[]
+  spec?: Spec
+  tasks: Task[]
+  gates: Gate[]
+  attempts: Attempt[]
+  revisions: number
+  report?: string
+  merged?: string
+  decision?: string
+  repair?: { reason: string; session: string; provider: Provider }
+  wake?: number
+}
+export type Stream = { type: 'session' | 'text' | 'tool'; value: string }
+export type Request = {
+  provider: Provider
+  cwd: string
+  stage: Stage
+  task?: string
+  resume?: string
+  permission: Permission
+  prompt: string
+  schema?: string
+  timeout: number
+  signal: AbortSignal
+  emit: (e: Stream) => void
+}
+export interface Adapter {
+  doctor(p: Provider): Promise<string>
+  execute(req: Request): Promise<string>
+}
+export function inside(base: string, path: string) {
+  const rel = relative(base, path)
+  return !isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel)
+}
+export function owned(base: string, input: string) {
+  if (input === '*') return input
+  const p = input.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  if (
+    !p ||
+    /[:*?"<>|\x00-\x1f]/.test(p) ||
+    p.split('/').some((x) => !x || x === '.' || x === '..' || /[. ]$/.test(x) || /^\.git$/i.test(x))
+  )
+    throw Error('Invalid owned path ' + input)
+  let cur = base
+  for (const x of p.split('/')) {
+    cur = resolve(cur, x)
+    if (existsSync(cur) && !inside(base, realpathSync(cur))) throw Error('Path leaves workspace ' + p)
+  }
+  return p
+}
+export function overlaps(a: string, b: string) {
+  const x = a.toLowerCase() + '/',
+    y = b.toLowerCase() + '/'
+  return a === '*' || b === '*' || x.startsWith(y) || y.startsWith(x)
+}
+export function validatePlan(p: Plan, base: string) {
+  const graph = new Map(p.tasks.map((t) => [t.id, t]))
+  if (graph.size !== p.tasks.length) throw Error('Duplicate task id')
+  const visiting = new Set<string>(),
+    done = new Set<string>()
+  function visit(id: string) {
+    if (done.has(id)) return
+    if (visiting.has(id)) throw Error('Cyclic dependency ' + id)
+    const t = graph.get(id)
+    if (!t) throw Error('Missing dependency ' + id)
+    visiting.add(id)
+    t.depends.forEach(visit)
+    visiting.delete(id)
+    done.add(id)
+    t.owned_paths = t.owned_paths.map((x) => owned(base, x))
+  }
+  for (const t of p.tasks) visit(t.id)
+  return p
+}
+export function validateSpec(s: Spec, base: string) {
+  if (s.simple) {
+    const p = owned(base, s.singleFile)
+    if (p === '*' || (existsSync(resolve(base, p)) && !statSync(resolve(base, p)).isFile()))
+      throw Error('Fast path requires one file')
+    s.singleFile = p
+  }
+  for (const fact of s.facts) {
+    if (fact.source.startsWith('file:')) {
+      const path = owned(base, fact.source.slice(5))
+      if (!existsSync(resolve(base, path))) throw Error('Unverified file ' + path)
+    }
+  }
+  return s
+}
