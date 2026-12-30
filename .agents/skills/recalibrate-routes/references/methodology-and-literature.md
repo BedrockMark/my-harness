@@ -1,12 +1,12 @@
-# Scientific Methodology, Literature & Calibration Baseline for Orca Routing
+# Scientific Methodology, Literature & Calibration Baseline for Dove Routing
 
-This reference captures the empirical evidence, mathematical model, per-route cognitive profiles, and provider-specific traps used to calibrate Orca's 15 routes and 3 presets (`efficiency`, `max_power`, `burst_saver`).
+This reference captures the empirical evidence, mathematical model, per-route cognitive profiles, and provider-specific traps used to calibrate Dove's 15 routes and 3 presets (`efficiency`, `max_power`, `burst_saver`).
 
 ---
 
 ## 1. Empirical Literature & Scaling Laws (2024–2026)
 
-| Study | Core Empirical Finding | Direct Orca Design Rule |
+| Study | Core Empirical Finding | Direct Dove Design Rule |
 | :--- | :--- | :--- |
 | **Snell et al. (ICLR 2025)** — *Scaling LLM Test-Time Compute Optimally can be More Effective than Scaling Model Parameters* (`arXiv:2408.03314`) | Test-time compute ROI is strictly regime-dependent. On easy/bounded tasks, heavy search degrades accuracy; on medium multi-step tasks, planning hits a high-ROI elbow; adaptive allocation yields **>4× compute efficiency** over uniform high-budget allocation. | Never apply a uniform global `xhigh` default. Match model tier + effort to each stage/task kind's branching complexity. |
 | **Muennighoff et al. (2025)** — *s1: Simple test-time scaling* (`arXiv:2501.19393`) | Sequential thinking-token scaling improves accuracy logarithmically up to ~4×–6× base trace length, then flattens and exhibits **negative flips** (self-contradiction past natural convergence). | Stop static allocation at `high` (or `xhigh` for high-branching debugging/architecture); keep `max` manual-only. |
@@ -79,12 +79,12 @@ If `pnpm check` + `pnpm test` consumes 45–90s, only 90–135s remains for LLM 
 
 ## 4. Provider Quirks & Dec 2026 Calibration Baseline
 
-*Snapshot audited from `.temp/orca.sqlite` on 2026-12-30 (`agy` 5h=38%/7d=71%, `codex` 5h=0%/7d=84%, `claude` live catalog loaded).*
+*Snapshot audited from `.temp/dove.sqlite` on 2026-12-30 (`agy` 5h=38%/7d=71%, `codex` 5h=0%/7d=84%, `claude` live catalog loaded).*
 
 ### 4.1 Hard Bans (Checked by `auditModelCatalog`)
-- **`agy`: `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`** — internal two-tier meta-orchestrators conflict with Orca's own DAG planner, worktree isolation, and "never delegate" instruction.
+- **`agy`: `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`** — internal two-tier meta-orchestrators conflict with Dove's own DAG planner, worktree isolation, and "never delegate" instruction.
 - **`codex`: `ultra` effort** — spawns Codex internal subagents, breaking `owned_paths` isolation and multiplying 5h burn.
-- **`codex`: `persistent` effort** — continuous up-to-24h autonomous loop, incompatible with Orca's 3m/20m timeouts.
+- **`codex`: `persistent` effort** — continuous up-to-24h autonomous loop, incompatible with Dove's 3m/20m timeouts.
 
 ### 4.2 Dec 2026 Model Decisions
 

@@ -95,7 +95,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
       if (
         req.headers.host !== host ||
         (req.headers.origin && req.headers.origin !== origin) ||
-        (req.method !== 'GET' && (req.method !== 'POST' || req.headers['x-orca'] !== '1'))
+        (req.method !== 'GET' && (req.method !== 'POST' || req.headers['x-dove'] !== '1'))
       )
         return json({ error: 'Local requests only' }, 403)
       const url = new URL(req.url!, origin)
@@ -108,7 +108,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
       }
       if (get && path === '/api/status')
         return json({
-          app: 'orca',
+          app: 'dove',
           ready,
           pid: process.pid,
           port: activePort,

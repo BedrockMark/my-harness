@@ -1,9 +1,9 @@
 ---
 name: recalibrate-routes
-description: Recalibrate Orca's default multi-agent routing table, 3 presets (efficiency, max_power, burst_saver), and reasoning effort allocations when new CLI models launch or old models retire in agy, claude, or codex. Triggers: 新模型, 重新分配路由, recalibrate routes, update model presets, 思考强度, route optimization, orca audit.
+description: Recalibrate Dove's default multi-agent routing table, 3 presets (efficiency, max_power, burst_saver), and reasoning effort allocations when new CLI models launch or old models retire in agy, claude, or codex. Triggers: 新模型, 重新分配路由, recalibrate routes, update model presets, 思考强度, route optimization, dove audit.
 ---
 
-# Recalibrate Orca Routes & Presets
+# Recalibrate Dove Routes & Presets
 
 Follow this 5-phase SOP whenever a new model launches in `agy`, `claude`, or `codex`, an existing model is retired, or subscription quota rules change.
 
@@ -11,9 +11,9 @@ Read [references/methodology-and-literature.md](references/methodology-and-liter
 
 ## Phase 1: Refresh & Audit Live CLI Catalogs
 
-1. Run live discovery when online/unsandboxed so `.temp/orca.sqlite` reflects current CLI catalogs and 5h/weekly quotas:
+1. Run live discovery when online/unsandboxed so `.temp/dove.sqlite` reflects current CLI catalogs and 5h/weekly quotas:
    ```powershell
-   pnpm orca audit --refresh
+   pnpm dove audit --refresh
    ```
    If working offline or sandboxed, inspect the cached SQLite snapshot:
    ```powershell
@@ -33,7 +33,7 @@ Launch two `research` subagents in parallel (respecting the repo file boundary �
    - Pass the exact `catalogs` JSON from Phase 1 (every `id`, `label`, `description`, `efforts`, `defaultEffort`, `isDefault`).
    - Require rankings per provider across: SWE-bench Verified/Pro, Terminal-Bench, FrontierCode, LiveCodeBench, WebDev Arena, Vals Code Migration, and AA Coding/Intelligence Index.
    - Require latency/throughput (TTFT, tok/s), context cliffs (e.g., 272K vs 1M), and reasoning style (pruned fast CoT vs exhaustive unpruned verification).
-   - Require explicit identification of any composite/meta-orchestrator or internal subagent-spawning modes that would conflict with Orca.
+   - Require explicit identification of any composite/meta-orchestrator or internal subagent-spawning modes that would conflict with Dove.
 2. **Subscription Quota & Effort Economist**:
    - Evaluate flat-rate monthly subscriptions (abundant weekly limit, binding **5-hour rolling burst windows**).
    - Check subscription quota parity vs API rate cards (watch for subscription multiplier boosts where a flagship model costs nearly the same 5h messages as a mid-tier model at `low`/`medium`).
@@ -96,5 +96,5 @@ Update these exact files (preserving CRLF `\r\n` endings on Windows 11):
    *(If the Windows `taskkill` process-tree test fails inside a restricted sandbox, rerun that single test outside the sandbox.)*
 4. Reload the live daemon so running UI/CLI picks up the new routes immediately:
    ```powershell
-   pnpm orca restart
+   pnpm dove restart
    ```

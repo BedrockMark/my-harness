@@ -81,7 +81,7 @@ test('folder picker, saved workspace selection and history survive edits and res
   const post = (path: string, body: unknown) =>
     fetch(url + path, {
       method: 'POST',
-      headers: { 'x-orca': '1' },
+      headers: { 'x-dove': '1' },
       body: JSON.stringify(body),
     })
   assert.equal((await fetch(url + 'folders', { method: 'POST' })).status, 403)
@@ -173,7 +173,7 @@ test('two Git roots isolate the same relative path, preflight both before mergin
     const git = (...args: string[]) => execFileSync('git', args, { cwd })
     git('init', '-b', 'main')
     git('config', 'user.email', 'test@example.test')
-    git('config', 'user.name', 'Orca Test')
+    git('config', 'user.name', 'Dove Test')
     git('commit', '--allow-empty', '-m', 'base')
   }
   const prompts: string[] = []

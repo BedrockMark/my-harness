@@ -12,7 +12,7 @@ export class Store {
   db: DatabaseSync
   bus = new EventEmitter().setMaxListeners(0)
   health = {} as Record<Provider, Health>
-  constructor(file = resolve(temp, 'orca.sqlite')) {
+  constructor(file = resolve(temp, 'dove.sqlite')) {
     mkdirSync(temp, { recursive: true })
     this.db = new DatabaseSync(file)
     this.db.exec(

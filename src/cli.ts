@@ -29,16 +29,16 @@ function readPort() {
 }
 const base = 'http://127.0.0.1:' + readPort()
 const help = [
-  'pnpm orca start | status | restart | stop | doctor | models | clear PROVIDER',
-  'pnpm orca config | preset [efficiency|max_power|burst_saver] | routes [--profile NAME] | audit [--refresh]',
-  'pnpm orca route KEY TARGET1 [TARGET2] [TARGET3]',
-  'pnpm orca workspaces',
-  'pnpm orca run [PROMPT] [--workspace-id ID] [--workspace DIR] [--profile NAME] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
-  'pnpm orca list | show RUN [--watch] | watch RUN [--afterSeq N] | abort RUN',
-  'pnpm orca assign RUN TASK [--provider NAME|auto] [--model ID] [--effort LEVEL]',
-  'pnpm orca assign RUN --stage intake|plan|review [--provider NAME|auto] [--model ID] [--effort LEVEL]',
-  'pnpm orca gate RUN ANSWER | resume RUN TASK NOTE [--model ID] [--effort LEVEL] | handoff RUN TASK NOTE [--provider NAME] [--model ID] [--effort LEVEL]',
-  'pnpm orca diff RUN | preflight RUN | merge RUN | cleanup RUN',
+  'pnpm dove start | status | restart | stop | doctor | models | clear PROVIDER',
+  'pnpm dove config | preset [efficiency|max_power|burst_saver] | routes [--profile NAME] | audit [--refresh]',
+  'pnpm dove route KEY TARGET1 [TARGET2] [TARGET3]',
+  'pnpm dove workspaces',
+  'pnpm dove run [PROMPT] [--workspace-id ID] [--workspace DIR] [--profile NAME] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
+  'pnpm dove list | show RUN [--watch] | watch RUN [--afterSeq N] | abort RUN',
+  'pnpm dove assign RUN TASK [--provider NAME|auto] [--model ID] [--effort LEVEL]',
+  'pnpm dove assign RUN --stage intake|plan|review [--provider NAME|auto] [--model ID] [--effort LEVEL]',
+  'pnpm dove gate RUN ANSWER | resume RUN TASK NOTE [--model ID] [--effort LEVEL] | handoff RUN TASK NOTE [--provider NAME] [--model ID] [--effort LEVEL]',
+  'pnpm dove diff RUN | preflight RUN | merge RUN | cleanup RUN',
   'Pipe UTF-8 text into run for long prompts. Browser at ' + base,
 ].join('\n')
 
@@ -49,7 +49,7 @@ async function api(path: string, data?: unknown) {
       ? {}
       : {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Orca': '1' },
+          headers: { 'Content-Type': 'application/json', 'X-Dove': '1' },
           body: JSON.stringify(data),
         },
   )
@@ -62,7 +62,7 @@ async function ensure(launch: boolean) {
   for (let i = 0; i < 150; i++) {
     try {
       const status = await api('status')
-      if (status.app !== 'orca') throw Error('Another application occupies ' + base)
+      if (status.app !== 'dove') throw Error('Another application occupies ' + base)
       if (status.ready || !launch) return status
     } catch (e) {
       if (!(e instanceof TypeError)) throw e
@@ -243,7 +243,7 @@ async function main() {
     })
   }
   if (cmd === 'route') {
-    if (!id || !task) throw Error('Usage: pnpm orca route KEY TARGET1 [TARGET2] [TARGET3]')
+    if (!id || !task) throw Error('Usage: pnpm dove route KEY TARGET1 [TARGET2] [TARGET3]')
     const targets = [task, ...words].filter(Boolean)
     const running = await ensure(false)
     if (running) {

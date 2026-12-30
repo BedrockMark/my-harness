@@ -1,11 +1,11 @@
 {
-  "name": "orca-local",
+  "name": "dove-harness",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.15.4",
   "engines": { "node": ">=24" },
   "scripts": {
-    "orca": "node src/cli.ts",
+    "dove": "node src/cli.ts",
     "start": "node src/daemon.ts",
     "test": "node --test --test-concurrency=1 tests/*.test.ts",
     "check": "tsc --noEmit"

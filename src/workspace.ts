@@ -54,7 +54,7 @@ export function prepare(r: Run, plan: Plan, trees: boolean) {
     if (other) throw Error('Overlapping ownership ' + other.id + ' / ' + t.id)
     claimed.push({ id: t.id, paths })
     task.repository = top
-    task.branch = 'orca/' + r.id + '/' + i
+    task.branch = 'dove/' + r.id + '/' + i
     task.base = git(top, 'rev-parse', '--verify', 'HEAD')
     task.cwd = join(temp, 'worktrees', r.id, String(i), relative(top, cwd))
     return task
@@ -67,7 +67,7 @@ function candidate(cwd: string, refs: string[]) {
   for (const ref of refs) {
     const tree = git(cwd, 'merge-tree', '--write-tree', head, ref).split('\n')[0]
     if (tree === git(cwd, 'rev-parse', head + '^{tree}')) continue
-    head = git(cwd, 'commit-tree', tree, '-p', head, '-p', ref, '-m', 'Orca merge ' + ref)
+    head = git(cwd, 'commit-tree', tree, '-p', head, '-p', ref, '-m', 'Dove merge ' + ref)
   }
   return head
 }
@@ -158,7 +158,7 @@ export function finishTask(r: Run, t: Task) {
     }
     if (git(dir, 'status', '--porcelain')) {
       git(dir, 'add', '-A', '--', '.')
-      git(dir, 'commit', '-m', 'Orca task ' + t.id)
+      git(dir, 'commit', '-m', 'Dove task ' + t.id)
     }
     t.head = git(dir, 'rev-parse', 'HEAD')
     change.diff = cut(git(dir, 'diff', '--no-ext-diff', t.base!, t.head))

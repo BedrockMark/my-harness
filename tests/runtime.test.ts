@@ -147,7 +147,7 @@ test('HTTP submission, replay by cursor, authentication of local requests, gatin
   assert(address && typeof address !== 'string')
   const url = 'http://127.0.0.1:' + address.port
   const post = (path: string, data: unknown) =>
-    fetch(url + '/api/' + path, { method: 'POST', headers: { 'x-orca': '1' }, body: JSON.stringify(data) })
+    fetch(url + '/api/' + path, { method: 'POST', headers: { 'x-dove': '1' }, body: JSON.stringify(data) })
   assert.equal((await fetch(url + '/api/stop', { method: 'POST' })).status, 403)
   assert.equal((await fetch(url + '/', { headers: { origin: 'http://example.invalid' } })).status, 403)
   assert.match(await (await fetch(url)).text(), /New run/)
@@ -324,7 +324,7 @@ test('HTTP config endpoint validates, persists to disk, and live-reloads engine'
   const post = (path: string, data: unknown) =>
     fetch(url + '/api/' + path, {
       method: 'POST',
-      headers: { 'x-orca': '1', 'content-type': 'application/json' },
+      headers: { 'x-dove': '1', 'content-type': 'application/json' },
       body: JSON.stringify(data),
     })
 
@@ -549,7 +549,7 @@ test('CLI model catalog parsers, effort flag resolution, route target parsing, a
   const post = (path: string, data: unknown) =>
     fetch(url + '/api/' + path, {
       method: 'POST',
-      headers: { 'x-orca': '1', 'content-type': 'application/json' },
+      headers: { 'x-dove': '1', 'content-type': 'application/json' },
       body: JSON.stringify(data),
     })
 

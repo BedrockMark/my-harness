@@ -355,7 +355,7 @@ async function api(url, data) {
       ? {}
       : {
           method: 'POST',
-          headers: { 'X-Orca': '1', 'Content-Type': 'application/json' },
+          headers: { 'X-Dove': '1', 'Content-Type': 'application/json' },
           body: JSON.stringify(data),
         },
   )

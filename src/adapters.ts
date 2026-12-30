@@ -287,7 +287,7 @@ export function queryCodexMeta(
       JSON.stringify({
         method: 'initialize',
         id: 1,
-        params: { clientInfo: { name: 'orca', title: 'Orca', version: '0.1.0' } },
+        params: { clientInfo: { name: 'dove', title: 'Dove', version: '0.1.0' } },
       }) + '\n',
     )
   })

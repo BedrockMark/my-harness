@@ -450,7 +450,7 @@ export function auditModelCatalog(cfg: Config, health: Record<Provider, Health>)
         location,
         kind: 'forbidden_autonomous_mode',
         target,
-        detail: 'Nested orchestrators, ultra subagent spawning, and persistent 24h loops conflict with Orca control/timeouts',
+        detail: 'Nested orchestrators, ultra subagent spawning, and persistent 24h loops conflict with Dove control/timeouts',
       })
     }
     if (models.length && model) {

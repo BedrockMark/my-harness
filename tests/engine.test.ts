@@ -291,7 +291,7 @@ test('parallel Git branches, dry run, conflict, merge confirmation and cleanup',
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace })
   git('init', '-b', 'main')
   git('config', 'user.email', 'test@example.test')
-  git('config', 'user.name', 'Orca Test')
+  git('config', 'user.name', 'Dove Test')
   git('commit', '--allow-empty', '-m', 'base')
   cfg.worktrees = true
   cfg.confirmPlan = false
