@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, statSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, statSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join, resolve, relative, sep, dirname } from 'node:path'
-import { temp, overlaps, inside, type Run, type Task, type Plan, type Change } from './model.ts'
+import { temp, overlaps, ownsPath, inside, type Run, type Task, type Plan, type Change } from './model.ts'
 
 const cut = (s: string) => (s.length > 12000 ? s.slice(0, 12000) + '\n… truncated' : s)
 function git(cwd: string, ...args: string[]) {
@@ -123,7 +123,7 @@ export function changes(t: Task): Change {
   const status = git(t.cwd, 'status', '--short', '--', '.').trimEnd()
   const added = git(t.cwd, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.')
   for (const p of added.split('\0').filter(Boolean).slice(0, 12)) {
-    if (!t.owned_paths.some((x) => x === '*' || p === x || p.startsWith(x + '/'))) continue
+    if (!ownsPath(t.owned_paths, p)) continue
     const f = resolve(t.cwd, p)
     if (inside(t.cwd, realpathSync(f)) && statSync(f).size < 12000 && statSync(f).isFile()) {
       const body = readFileSync(f, 'utf8')
@@ -146,7 +146,7 @@ export function finishTask(r: Run, t: Task) {
       .filter(Boolean)
     for (const p of paths) {
       const rel = relative(t.cwd, join(dir, p)).split(sep).join('/')
-      if (!t.owned_paths.some((x) => rel === x || rel.startsWith(x + '/'))) throw Error('Unowned change ' + p)
+      if (!ownsPath(t.owned_paths, rel)) throw Error('Unowned change ' + p)
     }
     if (git(dir, 'status', '--porcelain')) {
       git(dir, 'add', '-A', '--', '.')
@@ -185,5 +185,9 @@ export function cleanup(r: Run) {
     // Git refuses to delete an unmerged branch. Preserve it for manual recovery.
     if (r.merged) git(r.workspace_path, 'branch', '-d', t.branch!)
     t.cleaned = true
+  }
+  const runTreeDir = resolve(temp, 'worktrees', r.id)
+  if (existsSync(runTreeDir) && readdirSync(runTreeDir).length === 0) {
+    rmSync(runTreeDir, { recursive: true, force: true })
   }
 }

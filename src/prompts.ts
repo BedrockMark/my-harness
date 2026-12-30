@@ -23,6 +23,8 @@ export function controlPrompt(r: Run, stage: Control) {
             id: t.id,
             goal: t.goal,
             directory: t.cwd,
+            branch: t.branch,
+            head: t.head,
             owned_paths: t.owned_paths,
             contract: t.contract,
             result: t.result,

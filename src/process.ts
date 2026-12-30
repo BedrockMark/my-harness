@@ -44,7 +44,10 @@ export function executable(command: string) {
 export function terminate(pid: number) {
   if (win)
     return new Promise<void>((done, reject) => {
-      const proc = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+      const proc = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
       let diagnostic = ''
       proc.stderr.setEncoding('utf8').on('data', (chunk) => {
         diagnostic += chunk
@@ -97,16 +100,33 @@ export function invoke(
       detached: !win,
       stdio: 'pipe',
     })
-    let failure: Error | undefined, killing: Promise<void> | undefined
+    let failure: Error | undefined,
+      killing: Promise<void> | undefined,
+      settled = false
     let stderr = '',
       stdout = ''
+    let killGuard: NodeJS.Timeout | undefined
+    function settle(err?: Error, value?: string) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(killGuard)
+      signal?.removeEventListener('abort', abort)
+      if (err) fail(err)
+      else ok(value ?? '')
+    }
     function stop(error: Error) {
       if (failure) return
       failure = error
-      if (child.pid && child.exitCode === null)
+      if (child.pid && child.exitCode === null) {
         killing = terminate(child.pid).catch((e) => {
           failure = e
+          try {
+            child.kill('SIGKILL')
+          } catch {}
+          killGuard = setTimeout(() => settle(failure), 500)
         })
+      }
     }
     const abort = () => stop(Error('Aborted'))
     const timer = setTimeout(() => stop(Error('CLI timeout')), options.timeout)
@@ -134,11 +154,12 @@ export function invoke(
     child.stdin.end(input, 'utf8')
     child.on('close', async (code) => {
       clearTimeout(timer)
+      clearTimeout(killGuard)
       signal?.removeEventListener('abort', abort)
       await killing
-      if (failure) fail(failure)
-      else if (code !== 0) fail(Error((stderr || stdout || 'CLI exit ' + code).trim().slice(-1800)))
-      else ok((stdout + stderr).trim())
+      if (failure) settle(failure)
+      else if (code !== 0) settle(Error((stderr || stdout || 'CLI exit ' + code).trim().slice(-1800)))
+      else settle(undefined, (stdout + stderr).trim())
     })
   })
 }

@@ -63,6 +63,10 @@ export class Store {
     }
     this.bus.emit('event', { seq, time, run: id, type, data })
   }
+  latestSeq(): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM events').get() as { seq: number }
+    return Number(row?.seq ?? 0)
+  }
   replay(after: number, id = ''): Event[] {
     const rows = id
       ? this.db.prepare('SELECT * FROM events WHERE run=? AND seq>? ORDER BY seq LIMIT 500').all(id, after)

@@ -14,6 +14,8 @@ pnpm orca start
 pnpm orca doctor
 ~~~
 
+Or double-click [start-orca.cmd](start-orca.cmd) on Windows 11 to start the daemon and open the web console in your default browser.
+
 Open [the console](http://127.0.0.1:4789). Choose an absolute workspace path.
 Describe the task and start the run. The terminal can also start a run.
 

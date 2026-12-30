@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { temp, config, plan, validatePlan, type Adapter, type Request, type Run } from '../src/model.ts'
+import { temp, config, plan, validatePlan, validateSpec, ownsPath, type Adapter, type Request, type Run } from '../src/model.ts'
 import { Store } from '../src/store.ts'
 import { Engine } from '../src/engine.ts'
 import { integrate } from '../src/workspace.ts'
@@ -300,4 +300,53 @@ test('parallel Git branches, dry run, conflict, merge confirmation and cleanup',
   assert.equal(readFileSync(join(workspace, 'b'), 'utf8'), 'b')
   engine.clean(r)
   assert(!existsSync(r.tasks[0].cwd))
+})
+
+test('validateSpec allows empty singleFile on clarification or disabled fastPath, and ownsPath respects Windows case', () => {
+  const s = { ...spec, simple: true, singleFile: '', questions: ['Which file?'] }
+  assert.equal(validateSpec({ ...s }, temp, true).questions.length, 1)
+  assert.equal(validateSpec({ ...spec, simple: true, singleFile: '' }, temp, false).simple, true)
+  assert.throws(() => validateSpec({ ...spec, simple: true, singleFile: '' }, temp, true))
+  assert.equal(ownsPath(['Src/App.ts'], 'src/app.ts', true), true)
+  assert.equal(ownsPath(['Src'], 'src/sub/file.ts', true), true)
+  assert.equal(ownsPath(['Src'], 'src2/file.ts', true), false)
+})
+
+test('repaired control stage clears repair before gate, review escalation preserves clean tasks, revise accepts resumed session', async (ctx) => {
+  let intakeCalls = 0,
+    reviewCalls = 0,
+    workerCalls = 0
+  const { engine, start, mock } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') {
+      intakeCalls++
+      if (intakeCalls === 1) return 'not json'
+      return { ...spec, simple: true, singleFile: 'a.txt' }
+    }
+    if (q.stage === 'work') {
+      workerCalls++
+      if (workerCalls === 1) throw Error('first transient error')
+      return 'worker ok ' + workerCalls
+    }
+    reviewCalls++
+    if (reviewCalls === 1) return { verdict: 'revise', task: 'main', report: 'Needs tweak', instructions: 'Polish a.txt' }
+    if (reviewCalls === 2) return { verdict: 'escalate', task: 'main', report: 'Need choice', instructions: 'Keep legacy?' }
+    return approve
+  })
+  // Simulate a resumed attempt that does not emit a fresh session event.
+  const origExecute = mock.execute.bind(mock)
+  mock.execute = async (q: Request) => {
+    mock.requests.push(q)
+    if (!q.resume) q.emit({ type: 'session', value: 's' + mock.requests.length })
+    const result = await mock.respond(q)
+    return typeof result === 'string' ? result : JSON.stringify(result)
+  }
+  void origExecute
+  const r = start()
+  await until(r, 'waiting')
+  assert.equal(r.repair, undefined)
+  assert.equal(r.gates.at(-1)?.kind, 'escalation')
+  answer(engine, r, 'escalation', 'Yes keep legacy')
+  await until(r, 'completed')
+  assert.equal(r.tasks[0].next, undefined)
+  assert.equal(r.revisions, 1)
 })

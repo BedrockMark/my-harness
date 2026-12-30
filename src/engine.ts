@@ -130,6 +130,7 @@ export class Engine {
     if (r.status === 'waiting' || r.status === 'aborted') return
     const gate: Gate = { id: uuid(), kind, message: reason, opened: Date.now(), task }
     r.status = 'waiting'
+    delete r.repair
     r.gates.push(gate)
     this.store.record(r, 'gate', gate)
   }
@@ -142,6 +143,7 @@ export class Engine {
   }
   complete(r: Run) {
     r.status = 'completed'
+    delete r.repair
     this.store.record(r, 'completed', { report: r.report, merged: r.merged })
   }
   answer(r: Run, id: string, answer: string) {
@@ -163,7 +165,7 @@ export class Engine {
     if (g.kind === 'escalation') {
       r.decision = answer
       const t = r.tasks.find((t) => t.id === g.task)
-      if (t) t.next = { mode: 'retry', note: answer }
+      if (t && r.stage === 'work') t.next = { mode: 'retry', note: answer }
     }
     this.enter(r, g.kind === 'approval' ? 'work' : r.stage)
   }
@@ -378,13 +380,15 @@ export class Engine {
   }
   control(r: Run, stage: Control, value: unknown) {
     if (stage === 'intake') {
-      const s = validateSpec(controls.intake.parse(value), r.workspace_path)
+      const useFastPath = r.fastPath ?? this.cfg.fastPath
+      const s = validateSpec(controls.intake.parse(value), r.workspace_path, useFastPath)
+      delete r.repair
       r.spec = s
       if (s.questions.length) {
         if (r.replies.length < 2) return this.gate(r, 'clarification', s.questions.join('\n'))
         return this.gate(r, 'escalation', s.questions.join('\n'))
       }
-      if ((r.fastPath ?? this.cfg.fastPath) && s.simple) {
+      if (useFastPath && s.simple) {
         return this.acceptPlan(r, {
           tasks: [
             {
@@ -402,8 +406,15 @@ export class Engine {
         })
       }
       this.enter(r, 'plan')
-    } else if (stage === 'plan') this.acceptPlan(r, controls.plan.parse(value))
-    else this.verdict(r, controls.review.parse(value))
+    } else if (stage === 'plan') {
+      const parsed = controls.plan.parse(value)
+      delete r.repair
+      this.acceptPlan(r, parsed)
+    } else {
+      const parsed = controls.review.parse(value)
+      delete r.repair
+      this.verdict(r, parsed)
+    }
   }
   acceptPlan(r: Run, plan: Plan) {
     r.tasks = prepare(r, validatePlan(plan, r.workspace_path), this.cfg.worktrees)
@@ -431,7 +442,8 @@ export class Engine {
     if (!t) throw Error('Reviewer must identify an existing task')
     if (r.revisions >= this.cfg.maxRevisions || (v.verdict === 'handoff' && t.handoffs >= this.cfg.maxHandoffs))
       return this.gate(r, 'escalation', 'Revision or handoff limit reached. ' + note, t.id)
-    if (v.verdict === 'revise' && !lastAttempt(r, t)?.session)
+    const last = lastAttempt(r, t)
+    if (v.verdict === 'revise' && !last?.session && !last?.resume)
       return this.gate(r, 'escalation', 'No resumable session. ' + note, t.id)
     r.revisions++
     t.next = { mode: v.verdict === 'revise' ? 'resume' : 'handoff', note }

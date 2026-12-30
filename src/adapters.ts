@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { temp, type Adapter, type Config, type Provider, type Request } from './model.ts'
@@ -28,7 +28,10 @@ export function flags(q: Request, model: string, schema?: string) {
     if (read) {
       args.push('--strict-mcp-config', '--tools', q.stage === 'review' ? 'Read,Glob,Grep,Bash' : 'Read,Glob,Grep')
       if (q.stage === 'review')
-        args.push('--allowedTools', 'Bash(pnpm test),Bash(npm test),Bash(git diff *),Bash(git status *)')
+        args.push(
+          '--allowedTools',
+          'Bash(pnpm test),Bash(pnpm check),Bash(npm test),Bash(node --test *),Bash(pytest *),Bash(cargo test *),Bash(dotnet test *),Bash(git diff *),Bash(git status *),Bash(git log *),Bash(git show *)',
+        )
     }
     if (q.resume) args.push('--resume', q.resume)
     if (schema && q.schema) args.push('--json-schema', q.schema)
@@ -173,7 +176,7 @@ export class CliAdapter implements Adapter {
         return await run()
       throw e
     } finally {
-      if (q.schema) unlinkSync(path)
+      if (q.schema) rmSync(path, { force: true })
     }
   }
 }

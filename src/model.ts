@@ -200,9 +200,22 @@ export function owned(base: string, input: string) {
   return p
 }
 export function overlaps(a: string, b: string) {
-  const x = a.toLowerCase() + '/',
-    y = b.toLowerCase() + '/'
+  const norm = (s: string) => s.replace(/\/+$/, '').toLowerCase() + '/'
+  const x = norm(a),
+    y = norm(b)
   return a === '*' || b === '*' || x.startsWith(y) || y.startsWith(x)
+}
+export function ownsPath(ownedPaths: string[], relPath: string, caseInsensitive = process.platform === 'win32') {
+  const norm = (s: string) => {
+    const clean = s.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+    return caseInsensitive ? clean.toLowerCase() : clean
+  }
+  const target = norm(relPath)
+  return ownedPaths.some((entry) => {
+    if (entry === '*') return true
+    const prefix = norm(entry)
+    return target === prefix || target.startsWith(prefix + '/')
+  })
 }
 export function validatePlan(p: Plan, base: string) {
   const graph = new Map(p.tasks.map((t) => [t.id, t]))
@@ -223,12 +236,14 @@ export function validatePlan(p: Plan, base: string) {
   for (const t of p.tasks) visit(t.id)
   return p
 }
-export function validateSpec(s: Spec, base: string) {
-  if (s.simple) {
+export function validateSpec(s: Spec, base: string, checkFastPath = true) {
+  if (s.simple && !s.questions.length && checkFastPath) {
     const p = owned(base, s.singleFile)
     if (p === '*' || (existsSync(resolve(base, p)) && !statSync(resolve(base, p)).isFile()))
       throw Error('Fast path requires one file')
     s.singleFile = p
+  } else if (s.simple && s.singleFile.trim()) {
+    s.singleFile = owned(base, s.singleFile)
   }
   for (const fact of s.facts) {
     if (fact.source.startsWith('file:')) {

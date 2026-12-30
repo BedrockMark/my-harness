@@ -63,7 +63,7 @@ async function ensure(launch: boolean) {
 const print = (data: unknown) => console.log(JSON.stringify(data, null, 2))
 async function watch(id: string, after: number) {
   const path = 'runs/' + id
-  async function inspect() {
+  async function inspect(gateId?: string) {
     const run: Run = await api(path)
     if (['completed', 'aborted'].includes(run.status)) {
       console.log(run.report ?? run.status)
@@ -71,6 +71,7 @@ async function watch(id: string, after: number) {
     }
     if (run.status === 'waiting') {
       const g = run.gates.at(-1)!
+      if (gateId && g.id !== gateId) return false
       console.log(g.kind, g.message)
       if (!process.stdin.isTTY) return true
       const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -105,7 +106,8 @@ async function watch(id: string, after: number) {
         const data = e.data as any
         const label = [e.seq, data.task || data.stage, data.provider, e.type].filter(Boolean).join(' ')
         console.log('[' + label + ']', data.value ?? data.error ?? data.message ?? '')
-        if (['gate', 'completed', 'aborted'].includes(e.type) && (await inspect())) return
+        if (e.type === 'gate' && (await inspect(data.id))) return
+        if (['completed', 'aborted'].includes(e.type) && (await inspect())) return
       }
     } catch (e) {
       if (!(e instanceof TypeError)) throw e

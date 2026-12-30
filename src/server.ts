@@ -13,6 +13,7 @@ const assets: Record<string, string> = {
   'style.css': 'text/css',
   'font.css': 'text/css',
   'OFL.txt': 'text/plain',
+  'favicon.svg': 'image/svg+xml',
 }
 function stream(engine: Engine, res: ServerResponse, id: string, after: number) {
   res.writeHead(200, {
@@ -72,7 +73,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
       const origin = 'http://' + host
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       )
       res.setHeader('X-Content-Type-Options', 'nosniff')
       if (
@@ -94,11 +95,18 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
           app: 'orca',
           ready,
           pid: process.pid,
+          port: engine.cfg.port,
+          latestSeq: engine.store.latestSeq(),
           workspace: root,
           health: engine.store.health,
+          providers: engine.cfg.providers,
+          routes: engine.cfg.routes,
           allowFullAuto: engine.cfg.allowFullAuto,
           maxWorkers: engine.cfg.maxWorkers,
           fastPath: engine.cfg.fastPath,
+          worktrees: engine.cfg.worktrees,
+          crossReview: engine.cfg.crossReview,
+          autoMerge: engine.cfg.autoMerge,
           permission: engine.cfg.permission,
         })
       if (!get && path === '/api/stop') {
@@ -137,9 +145,13 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
               workspace_path: r.workspace_path,
               status: r.status,
               stage: r.stage,
+              permission: r.permission,
               created: r.created,
               updated: r.updated,
+              taskCount: r.tasks.length,
+              doneCount: r.tasks.filter((t) => t.status === 'done').length,
               gate: r.status === 'waiting' ? r.gates.at(-1)?.kind : undefined,
+              wake: r.status === 'cooldown' ? r.wake : undefined,
             })),
         )
       }
