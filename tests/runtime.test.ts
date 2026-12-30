@@ -155,3 +155,104 @@ test('HTTP submission, replay by cursor, authentication of local requests, gatin
   assert.equal(engine.get(id).status, 'aborted')
   assert(!existsSync(join(temp, 'a.txt')))
 })
+
+test('HTTP config endpoint validates, persists to disk, and live-reloads engine', async (ctx) => {
+  mkdirSync(temp, { recursive: true })
+  const dir = mkdtempSync(join(temp, 'cfg-'))
+  const cfgFile = join(dir, 'orchestrator.config.json')
+  const cfg = config()
+  cfg.port = 0
+  const store = new Store(':memory:')
+  let doctorCalls = 0
+  const engine = new Engine(store, cfg, {
+    async doctor() {
+      doctorCalls++
+      return 'Ready'
+    },
+    async execute() {
+      return JSON.stringify({
+        goal: 'task',
+        nonGoals: [],
+        facts: [],
+        acceptance: [{ statement: 'ok', source: 'user' }],
+        simple: true,
+        singleFile: 'a.txt',
+        questions: [],
+        risks: ['Confirm'],
+      })
+    },
+  })
+  const app = controlServer(engine, undefined, cfgFile)
+  await app.listen()
+  ctx.after(() => app.shutdown())
+  const address = app.server.address()
+  assert(address && typeof address !== 'string')
+  const url = 'http://127.0.0.1:' + address.port
+  const post = (path: string, data: unknown) =>
+    fetch(url + '/api/' + path, {
+      method: 'POST',
+      headers: { 'x-orca': '1', 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+
+  const initial = (await (await fetch(url + '/api/config')).json()) as any
+  assert.equal(initial.activePort, address.port)
+  assert.equal(initial.config.maxWorkers, cfg.maxWorkers)
+  assert(initial.kinds.includes('research'))
+
+  // Reject unauthenticated POST and invalid config combinations.
+  assert.equal((await fetch(url + '/api/config', { method: 'POST', body: '{}' })).status, 403)
+  const badFullAuto = { ...initial.config, port: address.port, allowFullAuto: false, permission: 'full_auto' }
+  assert.equal((await post('config', badFullAuto)).status, 400)
+  const dupRoute = {
+    ...initial.config,
+    port: address.port,
+    routes: { ...initial.config.routes, intake: ['agy', 'agy'] },
+  }
+  assert.equal((await post('config', dupRoute)).status, 400)
+  assert(!existsSync(cfgFile))
+
+  // Apply valid update including provider toggle, model, custom route, allowFullAuto and new port.
+  const callsBefore = doctorCalls
+  const updated = {
+    ...initial.config,
+    port: address.port === 4789 ? 4790 : 4789,
+    maxWorkers: 5,
+    allowFullAuto: true,
+    permission: 'full_auto',
+    routes: {
+      ...initial.config.routes,
+      intake: ['claude', 'agy'],
+      research: ['agy', 'claude'],
+    },
+    providers: {
+      ...initial.config.providers,
+      codex: { ...initial.config.providers.codex, enabled: false, model: 'o3-mini' },
+    },
+  }
+  const res = await post('config', updated)
+  assert.equal(res.status, 200)
+  const saved = (await res.json()) as any
+  assert.equal(saved.restartRequired, true)
+  assert.equal(saved.config.maxWorkers, 5)
+  assert.equal(engine.cfg.maxWorkers, 5)
+  assert.equal(engine.cfg.providers.codex.enabled, false)
+  assert.equal(engine.cfg.providers.codex.model, 'o3-mini')
+  assert.equal(store.health.codex.available, false)
+  assert.equal(store.health.codex.detail, 'Disabled')
+  assert(doctorCalls > callsBefore)
+
+  // Verify persisted file matches schema and uses CRLF line endings.
+  const rawDisk = readFileSync(cfgFile, 'utf8')
+  assert(rawDisk.includes('\r\n'))
+  const reloaded = config(cfgFile)
+  assert.equal(reloaded.maxWorkers, 5)
+  assert.deepEqual(reloaded.routes.research, ['agy', 'claude'])
+  assert.equal(reloaded.providers.codex.enabled, false)
+
+  // Verify live reload unlocked full_auto for new runs immediately.
+  const runRes = await post('runs', { workspace_path: temp, raw_prompt: 'check full auto', permission: 'full_auto' })
+  assert.equal(runRes.status, 201)
+  const { id } = (await runRes.json()) as { id: string }
+  await post('runs/' + id + '/abort', {})
+})

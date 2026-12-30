@@ -1,44 +1,63 @@
 import { z } from 'zod'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { resolve, relative, isAbsolute } from 'node:path'
+import { dirname, resolve, relative, isAbsolute } from 'node:path'
 
 export const root = fileURLToPath(new URL('../', import.meta.url))
 export const temp = resolve(root, '.temp')
+export const configPath = resolve(root, 'orchestrator.config.json')
 export const names = ['agy', 'claude', 'codex'] as const
+export const requiredRoutes = ['intake', 'plan', 'implement', 'review'] as const
 export const vendor = z.enum(names)
 export type Provider = z.infer<typeof vendor>
 const permission = z.enum(['readonly', 'workspace_write', 'full_auto'])
 export type Permission = z.infer<typeof permission>
 const positive = z.int().positive()
-const route = z.array(vendor).min(1)
+const route = z
+  .array(vendor)
+  .min(1)
+  .refine((arr) => new Set(arr).size === arr.length, 'Duplicate provider in route')
 const settings = z.strictObject({
   enabled: z.boolean(),
-  command: z.string().min(1),
-  model: z.string(),
+  command: z.string().trim().min(1),
+  model: z.string().trim(),
   allowApiKey: z.boolean(),
 })
-const configSchema = z.strictObject({
-  port: positive.max(65535),
-  maxWorkers: positive,
-  maxFailures: positive,
-  maxHandoffs: z.int().nonnegative(),
-  maxRevisions: z.int().nonnegative(),
-  workerTimeoutMs: positive,
-  controlTimeoutMs: positive,
-  fastPath: z.boolean(),
-  approveRisks: z.boolean(),
-  crossReview: z.boolean(),
-  worktrees: z.boolean(),
-  autoMerge: z.boolean(),
-  allowFullAuto: z.boolean(),
-  permission,
-  routes: z.record(z.string(), route).refine((r) => ['intake', 'plan', 'implement', 'review'].every((k) => r[k])),
-  providers: z.record(vendor, settings),
-})
+export const configSchema = z
+  .strictObject({
+    port: positive.max(65535),
+    maxWorkers: positive,
+    maxFailures: positive,
+    maxHandoffs: z.int().nonnegative(),
+    maxRevisions: z.int().nonnegative(),
+    workerTimeoutMs: positive,
+    controlTimeoutMs: positive,
+    fastPath: z.boolean(),
+    approveRisks: z.boolean(),
+    crossReview: z.boolean(),
+    worktrees: z.boolean(),
+    autoMerge: z.boolean(),
+    allowFullAuto: z.boolean(),
+    permission,
+    routes: z
+      .record(z.string().trim().regex(/^[a-zA-Z0-9_-]{1,48}$/), route)
+      .refine((r) => requiredRoutes.every((k) => r[k]), 'Routes must include intake, plan, implement, and review'),
+    providers: z.record(vendor, settings),
+  })
+  .refine((c) => c.permission !== 'full_auto' || c.allowFullAuto, {
+    message: 'Default permission cannot be full_auto while allowFullAuto is disabled',
+    path: ['permission'],
+  })
 export type Config = z.infer<typeof configSchema>
-export function config(): Config {
-  return configSchema.parse(JSON.parse(readFileSync(resolve(root, 'orchestrator.config.json'), 'utf8')))
+export function config(file = configPath): Config {
+  return configSchema.parse(JSON.parse(readFileSync(file, 'utf8')))
+}
+export function saveConfig(input: unknown, file = configPath): Config {
+  const parsed = configSchema.parse(input)
+  mkdirSync(dirname(file), { recursive: true })
+  const text = JSON.stringify(parsed, null, 2).replace(/\n/g, '\r\n') + '\r\n'
+  writeFileSync(file, text, 'utf8')
+  return parsed
 }
 
 const text = z.string().trim().min(1)
@@ -99,12 +118,23 @@ export type Node = z.infer<typeof node>
 export type Spec = z.infer<typeof intake>
 export type Plan = z.infer<typeof plan>
 export type Verdict = z.infer<typeof review>
+export type QuotaWindow = {
+  remaining: number
+  resetAt?: number
+}
+export type Quota = {
+  fiveHour?: QuotaWindow
+  weekly?: QuotaWindow
+  updated: number
+}
+export type DoctorResult = string | { detail: string; quota?: Quota }
 export type Health = {
   available: boolean
   detail: string
   failures: number
   strikes: number
   cooldown_until: number
+  quota?: Quota
 }
 export type Attempt = {
   id: string
@@ -174,9 +204,10 @@ export type Request = {
   timeout: number
   signal: AbortSignal
   emit: (e: Stream) => void
+  quota?: (patch: Partial<Pick<Quota, 'fiveHour' | 'weekly'>>) => void
 }
 export interface Adapter {
-  doctor(p: Provider): Promise<string>
+  doctor(p: Provider): Promise<DoctorResult>
   execute(req: Request): Promise<string>
 }
 export function inside(base: string, path: string) {

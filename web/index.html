@@ -27,7 +27,7 @@
       <span class="subtitle">Local console</span>
       <div id="stats" class="header-stats" aria-label="Active summary"></div>
       <span class="fill"></span>
-      <button id="config-btn" class="header-btn" type="button" title="Inspect routing and daemon settings">
+      <button id="config-btn" class="header-btn" type="button" title="Edit routing, providers, and daemon settings">
         Config
       </button>
       <button id="daemon" class="header-btn" type="button">
@@ -220,6 +220,158 @@
           <section id="changes" hidden></section>
           <section id="history" hidden></section>
         </article>
+
+        <form id="config-view" hidden>
+          <div class="config-header">
+            <div>
+              <div class="row config-title-row">
+                <h1>Configuration</h1>
+                <span class="pill mono">orchestrator.config.json</span>
+                <span id="config-dirty-badge" class="pill waiting" hidden>Unsaved changes</span>
+              </div>
+              <p class="lead">
+                Validated, written to disk, and applied immediately without interrupting running tasks.
+              </p>
+            </div>
+            <div class="config-head-actions">
+              <button type="button" id="cfg-reset" disabled>Reset</button>
+              <button type="submit" id="cfg-save" class="primary" disabled>Save changes</button>
+            </div>
+          </div>
+
+          <div id="config-banner" class="config-banner" hidden></div>
+          <div id="config-error" class="config-error" role="alert" hidden></div>
+
+          <section class="config-card">
+            <div class="config-card-head">
+              <h2>Execution &amp; limits</h2>
+              <small>Defaults for new runs, concurrency, retries, and timeouts</small>
+            </div>
+            <div class="config-fields">
+              <label>
+                Default worker access
+                <select id="cfg-permission">
+                  <option value="workspace_write">Workspace write</option>
+                  <option value="readonly">Read only</option>
+                  <option value="full_auto">Full auto</option>
+                </select>
+                <small id="cfg-permission-hint" class="field-hint"></small>
+              </label>
+              <label>
+                Listen port
+                <input id="cfg-port" type="number" min="1" max="65535" step="1" required />
+                <small id="cfg-port-hint" class="field-hint">Port change requires daemon restart</small>
+              </label>
+              <label>
+                Max parallel workers
+                <input id="cfg-maxWorkers" type="number" min="1" step="1" required />
+              </label>
+              <label>
+                Max failures before cooldown
+                <input id="cfg-maxFailures" type="number" min="1" step="1" required />
+              </label>
+              <label>
+                Max automatic handoffs
+                <input id="cfg-maxHandoffs" type="number" min="0" step="1" required />
+              </label>
+              <label>
+                Max review revisions
+                <input id="cfg-maxRevisions" type="number" min="0" step="1" required />
+              </label>
+              <label>
+                Control stage timeout (ms)
+                <input id="cfg-controlTimeoutMs" type="number" min="1000" step="1000" required />
+                <small id="cfg-controlTimeoutMs-hint" class="field-hint"></small>
+              </label>
+              <label>
+                Worker timeout (ms)
+                <input id="cfg-workerTimeoutMs" type="number" min="1000" step="1000" required />
+                <small id="cfg-workerTimeoutMs-hint" class="field-hint"></small>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-card">
+            <div class="config-card-head">
+              <h2>Behavior &amp; safety</h2>
+              <small>Stage shortcuts, worktree isolation, review policy, and risk gates</small>
+            </div>
+            <div class="config-toggles">
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-fastPath" />
+                <span>
+                  <strong>Fast path</strong>
+                  <small>Skip planning for simple single-file tasks by default</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-approveRisks" />
+                <span>
+                  <strong>Approve risks</strong>
+                  <small>Pause for manual approval when risks or blockers are reported</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-worktrees" />
+                <span>
+                  <strong>Git worktrees</strong>
+                  <small>Isolate parallel tasks on separate branches inside Git repos</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-crossReview" />
+                <span>
+                  <strong>Cross-provider review</strong>
+                  <small>Prefer a different provider than the primary implementer for review</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-autoMerge" />
+                <span>
+                  <strong>Auto-merge worktrees</strong>
+                  <small>Fast-forward merge approved branches without a merge confirmation gate</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-allowFullAuto" />
+                <span>
+                  <strong>Allow full auto</strong>
+                  <small>Permit unrestricted <code>full_auto</code> worker permission mode</small>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-card">
+            <div class="config-card-head">
+              <h2>Providers</h2>
+              <small>Enable/disable CLIs, override executable commands or models, and configure API key fallback</small>
+            </div>
+            <div id="cfg-providers" class="provider-cfg-list"></div>
+          </section>
+
+          <section class="config-card">
+            <div class="config-card-head config-card-head-row">
+              <div>
+                <h2>Routing</h2>
+                <small>Provider priority order for each stage and optional task-kind overrides</small>
+              </div>
+              <div class="route-add-bar">
+                <select id="cfg-route-kind" aria-label="Task kind override"></select>
+                <button type="button" id="cfg-route-add-btn">Add override</button>
+              </div>
+            </div>
+            <div id="cfg-routes" class="route-editor-list"></div>
+          </section>
+
+          <div class="config-footer">
+            <span id="cfg-footer-state" class="hint-text">All changes saved · Ctrl + S to save</span>
+            <div class="config-head-actions">
+              <button type="button" id="cfg-reset-bottom" disabled>Reset</button>
+              <button type="submit" id="cfg-save-bottom" class="primary" disabled>Save changes</button>
+            </div>
+          </div>
+        </form>
       </main>
     </div>
 

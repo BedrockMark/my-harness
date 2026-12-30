@@ -54,6 +54,7 @@ const gateTitles = {
 }
 
 let selected = '',
+  view = 'create',
   run,
   tab = 'tasks',
   runs = [],
@@ -65,7 +66,14 @@ let selected = '',
   globalStream,
   latest = 0,
   logCount = 0,
-  lastLogEntry = null
+  lastLogEntry = null,
+  configSaved = null,
+  configDraft = null,
+  configMeta = { activePort: 0, restartRequired: false, canRestart: false, kinds: [], providers: ['agy', 'claude', 'codex'] },
+  configDirty = false
+
+const coreRoutes = ['intake', 'plan', 'implement', 'review']
+const clone = (v) => JSON.parse(JSON.stringify(v))
 
 const path = () => '/runs/' + selected
 
@@ -230,6 +238,48 @@ function list() {
   renderRecentWorkspaces()
 }
 
+function quotaTip(label, w) {
+  if (!w || !Number.isFinite(w.remaining)) return label + ': unavailable'
+  const parts = [label + ' remaining: ' + w.remaining + '%']
+  if (w.resetAt && w.resetAt > Date.now()) {
+    parts.push('resets in ' + duration(w.resetAt - Date.now()) + ' (' + clock(w.resetAt) + ')')
+  }
+  return parts.join(' · ')
+}
+
+function quotaBar(shortLabel, fullLabel, w) {
+  if (!w || !Number.isFinite(w.remaining)) {
+    return (
+      '<div class="quota-item empty" title="' +
+      html(fullLabel + ': unavailable') +
+      '"><span class="quota-label">' +
+      html(shortLabel) +
+      '</span><progress class="quota-bar" value="0" max="100" aria-label="' +
+      html(fullLabel + ' remaining') +
+      '"></progress><span class="quota-val">--</span></div>'
+    )
+  }
+  const pct = Math.max(0, Math.min(100, Math.round(w.remaining)))
+  const tone = pct <= 15 ? 'low' : pct <= 40 ? 'mid' : 'ok'
+  return (
+    '<div class="quota-item" title="' +
+    html(quotaTip(fullLabel, w)) +
+    '"><span class="quota-label">' +
+    html(shortLabel) +
+    '</span><progress class="quota-bar ' +
+    tone +
+    '" value="' +
+    pct +
+    '" max="100" aria-label="' +
+    html(fullLabel + ' remaining') +
+    '"></progress><span class="quota-val ' +
+    tone +
+    '">' +
+    pct +
+    '%</span></div>'
+  )
+}
+
 function health() {
   if (!status) return
   $('online').textContent = status.ready ? 'Connected' : 'Starting'
@@ -239,6 +289,7 @@ function health() {
     .map(([p, h]) => {
       const cfg = status.providers?.[p]
       const cooling = h.cooldown_until > Date.now()
+      const hasQuota = h.available && !cooling && !!(h.quota?.fiveHour || h.quota?.weekly)
       return (
         '<div class="provider">' +
         dot(!h.available ? 'offline' : cooling ? 'cooldown' : 'ready') +
@@ -247,13 +298,18 @@ function health() {
         '</span>' +
         (cfg?.model ? '<span class="provider-model">' + html(cfg.model) + '</span>' : '') +
         (cfg?.allowApiKey ? '<span class="provider-api" title="API key fallback enabled">API</span>' : '') +
-        '<small>' +
-        (!h.available
-          ? 'Unavailable'
-          : cooling
-            ? countdown(h.cooldown_until) + ' left'
-            : html(h.detail)) +
-        '</small>' +
+        (hasQuota
+          ? '<div class="provider-quotas">' +
+            quotaBar('5h', '5h window', h.quota.fiveHour) +
+            quotaBar('7d', 'Weekly window', h.quota.weekly) +
+            '</div>'
+          : '<small>' +
+            (!h.available
+              ? 'Unavailable'
+              : cooling
+                ? countdown(h.cooldown_until) + ' left'
+                : html(h.detail)) +
+            '</small>') +
         (cooling ? button('clear', 'Clear', p) : '') +
         (!h.available ? '<small class="reason">' + html(h.detail) + '</small>' : '') +
         '</div>'
@@ -730,8 +786,16 @@ async function load() {
   if (id !== selected || version !== latest) return
   status = s
   health()
+  syncCreateControls()
   runs = queue
   list()
+  if (view === 'config' && configDraft) {
+    configMeta.activePort = s.port ?? configMeta.activePort
+    configMeta.restartRequired = !!s.restartRequired
+    configMeta.canRestart = !!s.canRestart
+    updateConfigProviderStatuses()
+    renderConfigBanner()
+  }
   if (r && (!run || run.updated !== r.updated || run.status !== r.status)) {
     const opened = [...document.querySelectorAll('details[open] summary')].map((el) => el.textContent)
     run = r
@@ -762,12 +826,16 @@ function showTab(name) {
 }
 
 function select(id = '') {
+  view = id ? 'detail' : 'create'
   selected = id
   run = null
   logCount = 0
   lastLogEntry = null
   $('create').hidden = !!id
   $('detail').hidden = !id
+  $('config-view').hidden = true
+  $('config-btn').classList.remove('active')
+  $('config-btn').removeAttribute('aria-current')
   document.body.classList.remove('queue')
   document.querySelector('main').scrollTop = 0
   list()
@@ -827,46 +895,279 @@ function dialog(title, fields, confirm, fn, hideConfirm = false) {
   $('dialog').showModal()
 }
 
-function openConfigModal() {
+function syncCreateControls() {
   if (!status) return
-  const routes = Object.entries(status.routes ?? {})
-    .map(
-      ([k, list]) =>
-        '<div class="route-row"><code>' +
-        html(k) +
-        '</code><div>' +
-        list.map((p) => providerBadge(p)).join(' → ') +
-        '</div></div>',
-    )
+  const perm = $('permission')
+  const fullOpt = [...perm.options].find((o) => o.value === 'full_auto')
+  if (status.allowFullAuto && !fullOpt) perm.add(new Option('Full auto', 'full_auto'))
+  if (!status.allowFullAuto && fullOpt) {
+    if (perm.value === 'full_auto') perm.value = status.permission || 'workspace_write'
+    fullOpt.remove()
+  }
+  updateFlowHints()
+}
+
+function updateConfigDirtyState() {
+  configDirty = !!(configSaved && configDraft && JSON.stringify(configDraft) !== JSON.stringify(configSaved))
+  $('config-dirty-badge').hidden = !configDirty
+  for (const id of ['cfg-reset', 'cfg-reset-bottom', 'cfg-save', 'cfg-save-bottom']) {
+    $(id).disabled = !configDirty
+  }
+  $('cfg-footer-state').textContent = configDirty
+    ? 'Unsaved changes · Ctrl + S to save'
+    : 'All changes saved · Ctrl + S to save'
+}
+
+function syncConfigPermissionField() {
+  if (!configDraft) return
+  const sel = $('cfg-permission')
+  const fullOpt = [...sel.options].find((o) => o.value === 'full_auto')
+  if (fullOpt) fullOpt.disabled = !configDraft.allowFullAuto
+  if (!configDraft.allowFullAuto && configDraft.permission === 'full_auto') {
+    configDraft.permission = 'workspace_write'
+  }
+  sel.value = configDraft.permission
+  $('cfg-permission-hint').textContent = configDraft.allowFullAuto
+    ? 'Full auto is unlocked'
+    : 'Enable "Allow full auto" below to select Full auto'
+}
+
+function updateConfigFieldHints() {
+  if (!configDraft) return
+  const active = configMeta.activePort
+  $('cfg-port-hint').textContent =
+    active && configDraft.port !== active
+      ? 'Currently listening on :' + active + ' — daemon restart required to switch to :' + configDraft.port
+      : active
+        ? 'Currently listening on 127.0.0.1:' + active
+        : 'Port change requires daemon restart'
+  $('cfg-controlTimeoutMs-hint').textContent = Number.isFinite(configDraft.controlTimeoutMs)
+    ? '≈ ' + (duration(configDraft.controlTimeoutMs) || configDraft.controlTimeoutMs + 'ms')
+    : ''
+  $('cfg-workerTimeoutMs-hint').textContent = Number.isFinite(configDraft.workerTimeoutMs)
+    ? '≈ ' + (duration(configDraft.workerTimeoutMs) || configDraft.workerTimeoutMs + 'ms')
+    : ''
+}
+
+function renderConfigBanner() {
+  const box = $('config-banner')
+  if (!configMeta.restartRequired || !configSaved) {
+    box.hidden = true
+    box.replaceChildren()
+    return
+  }
+  box.hidden = false
+  box.innerHTML =
+    '<div><strong>Daemon restart required for new port</strong><div>Saved port <code>' +
+    html(configSaved.port) +
+    '</code> differs from the active listener on <code>127.0.0.1:' +
+    html(configMeta.activePort) +
+    '</code>.</div></div>' +
+    (configMeta.canRestart
+      ? '<button type="button" id="cfg-restart-btn" class="primary">Restart daemon</button>'
+      : '')
+}
+
+function providerConfigStatusHtml(p, enabled) {
+  const h = status?.health?.[p]
+  const cooling = h && h.cooldown_until > Date.now()
+  const stateCls = !enabled ? 'offline' : !h?.available ? 'offline' : cooling ? 'cooldown' : 'ready'
+  const stateText = !enabled
+    ? 'Disabled'
+    : !h
+      ? 'Unknown'
+      : !h.available
+        ? h.detail || 'Unavailable'
+        : cooling
+          ? 'Cooldown (' + countdown(h.cooldown_until) + ')'
+          : h.detail || 'Ready'
+  return dot(stateCls) + '<span>' + html(stateText) + '</span>'
+}
+
+function updateConfigProviderStatuses() {
+  if (!configDraft) return
+  for (const card of $('cfg-providers').querySelectorAll('[data-cfg-provider]')) {
+    const p = card.dataset.cfgProvider
+    const enabled = !!configDraft.providers?.[p]?.enabled
+    card.classList.toggle('is-disabled', !enabled)
+    const statusEl = card.querySelector('[data-cfg-pstatus]')
+    if (statusEl) statusEl.innerHTML = providerConfigStatusHtml(p, enabled)
+  }
+}
+
+function renderConfigProviders() {
+  if (!configDraft) return
+  const list = configMeta.providers?.length ? configMeta.providers : Object.keys(configDraft.providers)
+  $('cfg-providers').innerHTML = list
+    .map((p) => {
+      const cfg = configDraft.providers[p]
+      return (
+        '<div class="provider-cfg-card' +
+        (cfg.enabled ? '' : ' is-disabled') +
+        '" data-cfg-provider="' +
+        html(p) +
+        '"><div class="provider-cfg-top"><label class="inline-check"><input type="checkbox" data-cfg-pfield="enabled"' +
+        (cfg.enabled ? ' checked' : '') +
+        ' />' +
+        providerBadge(p) +
+        '</label><span class="provider-cfg-status" data-cfg-pstatus="' +
+        html(p) +
+        '">' +
+        providerConfigStatusHtml(p, cfg.enabled) +
+        '</span></div><div class="provider-cfg-fields"><label>CLI command<input type="text" class="mono-input" spellcheck="false" required data-cfg-pfield="command" value="' +
+        html(cfg.command) +
+        '" /></label><label>Model override<input type="text" class="mono-input" spellcheck="false" placeholder="CLI default" data-cfg-pfield="model" value="' +
+        html(cfg.model) +
+        '" /></label><label class="inline-check provider-api-check"><input type="checkbox" data-cfg-pfield="allowApiKey"' +
+        (cfg.allowApiKey ? ' checked' : '') +
+        ' /><span>Allow API key fallback</span></label></div></div>'
+      )
+    })
     .join('')
-  dialog(
-    'Configuration & Routing',
-    '<p>Loaded from <code>orchestrator.config.json</code>. Restart daemon after editing the file.</p>' +
-      '<div class="config-grid">' +
-      '<div class="config-item"><small>Listen address</small><strong>127.0.0.1:' +
-      html(status.port) +
-      '</strong></div>' +
-      '<div class="config-item"><small>Max parallel workers</small><strong>' +
-      html(status.maxWorkers) +
-      '</strong></div>' +
-      '<div class="config-item"><small>Git worktrees</small><strong>' +
-      (status.worktrees ? 'Enabled' : 'Disabled') +
-      '</strong></div>' +
-      '<div class="config-item"><small>Cross-provider review</small><strong>' +
-      (status.crossReview ? 'Enabled' : 'Disabled') +
-      '</strong></div>' +
-      '<div class="config-item"><small>Fast path</small><strong>' +
-      (status.fastPath ? 'Enabled' : 'Disabled') +
-      '</strong></div>' +
-      '<div class="config-item"><small>Auto-merge worktrees</small><strong>' +
-      (status.autoMerge ? 'Enabled' : 'Disabled') +
-      '</strong></div>' +
-      '</div><h3 class="mb-sm">Default routes</h3><div class="route-table">' +
-      routes +
-      '</div>',
-    'OK',
-    async () => {},
-    true,
+}
+
+function renderConfigRoutes() {
+  if (!configDraft) return
+  const allProviders = configMeta.providers?.length ? configMeta.providers : ['agy', 'claude', 'codex']
+  const customKeys = Object.keys(configDraft.routes)
+    .filter((k) => !coreRoutes.includes(k))
+    .sort()
+  const orderedKeys = [...coreRoutes.filter((k) => configDraft.routes[k]), ...customKeys]
+
+  $('cfg-routes').innerHTML = orderedKeys
+    .map((key) => {
+      const list = configDraft.routes[key] || []
+      const isCore = coreRoutes.includes(key)
+      const missing = allProviders.filter((p) => !list.includes(p))
+      return (
+        '<div class="route-editor-row" data-route-key="' +
+        html(key) +
+        '"><div class="route-key-col"><code>' +
+        html(key) +
+        '</code><span class="route-kind-tag">' +
+        (isCore ? 'Core' : 'Override') +
+        '</span></div><div class="route-chain">' +
+        list
+          .map(
+            (p, idx) =>
+              '<span class="route-chip ' +
+              html(p) +
+              '">' +
+              '<button type="button" class="route-icon-btn" data-route-move="-1" data-route-idx="' +
+              idx +
+              '" title="Move earlier"' +
+              (idx === 0 ? ' disabled' : '') +
+              '>←</button><span class="route-chip-name">' +
+              html(p) +
+              '</span><button type="button" class="route-icon-btn" data-route-move="1" data-route-idx="' +
+              idx +
+              '" title="Move later"' +
+              (idx === list.length - 1 ? ' disabled' : '') +
+              '>→</button><button type="button" class="route-icon-btn route-rm-btn" data-route-remove="' +
+              idx +
+              '" title="Remove from route"' +
+              (list.length <= 1 ? ' disabled' : '') +
+              '>×</button></span>',
+          )
+          .join('<span class="route-arrow" aria-hidden="true">→</span>') +
+        (missing.length
+          ? '<span class="route-add-group">' +
+            missing
+              .map(
+                (p) =>
+                  '<button type="button" class="route-add-chip" data-route-add="' +
+                  html(p) +
+                  '">+ ' +
+                  html(p) +
+                  '</button>',
+              )
+              .join('') +
+            '</span>'
+          : '') +
+        '</div>' +
+        (!isCore ? '<button type="button" class="ghost-btn route-del-btn" data-route-delete="1">Remove</button>' : '') +
+        '</div>'
+      )
+    })
+    .join('')
+
+  const availableKinds = (configMeta.kinds || []).filter((k) => !configDraft.routes[k])
+  const selectEl = $('cfg-route-kind')
+  selectEl.innerHTML = availableKinds.length
+    ? availableKinds.map((k) => '<option value="' + html(k) + '">' + html(k) + '</option>').join('')
+    : '<option value="">All task kinds configured</option>'
+  selectEl.disabled = !availableKinds.length
+  $('cfg-route-add-btn').disabled = !availableKinds.length
+}
+
+function renderConfigView() {
+  if (!configDraft) return
+  for (const key of ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs']) {
+    $('cfg-' + key).value = String(configDraft[key])
+  }
+  for (const key of ['fastPath', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']) {
+    $('cfg-' + key).checked = !!configDraft[key]
+  }
+  syncConfigPermissionField()
+  updateConfigFieldHints()
+  renderConfigProviders()
+  renderConfigRoutes()
+  renderConfigBanner()
+  updateConfigDirtyState()
+}
+
+async function openConfig(forceReload = true) {
+  view = 'config'
+  selected = ''
+  run = null
+  stream?.close()
+  stream = null
+  $('create').hidden = true
+  $('detail').hidden = true
+  $('config-view').hidden = false
+  $('config-btn').classList.add('active')
+  $('config-btn').setAttribute('aria-current', 'page')
+  $('config-error').hidden = true
+  document.body.classList.remove('queue')
+  document.querySelector('main').scrollTop = 0
+  list()
+  if (!forceReload && configDraft) return renderConfigView()
+  try {
+    const res = await api('/config')
+    configSaved = clone(res.config)
+    configDraft = clone(res.config)
+    configMeta = {
+      activePort: res.activePort ?? status?.port ?? res.config.port,
+      restartRequired: !!res.restartRequired,
+      canRestart: !!res.canRestart,
+      kinds: res.kinds ?? [],
+      providers: res.providers ?? ['agy', 'claude', 'codex'],
+    }
+    renderConfigView()
+  } catch (e) {
+    $('config-error').textContent = e.message
+    $('config-error').hidden = false
+    notice(e.message, 'err')
+  }
+}
+
+async function saveConfigForm() {
+  if (!configDraft) return
+  $('config-error').hidden = true
+  const res = await api('/config', configDraft)
+  const portChanged = !!res.restartRequired
+  configSaved = clone(res.config)
+  configDraft = clone(res.config)
+  configMeta.activePort = res.activePort ?? configMeta.activePort
+  configMeta.restartRequired = portChanged
+  configMeta.canRestart = !!res.canRestart
+  await load()
+  renderConfigView()
+  notice(
+    portChanged
+      ? 'Configuration saved. Restart daemon to listen on port ' + res.config.port + '.'
+      : 'Configuration saved and applied',
+    'ok',
   )
 }
 
@@ -962,6 +1263,7 @@ function ensureGlobalStream(afterSeq) {
   globalStream = new EventSource('/api/events?afterSeq=' + afterSeq)
   globalStream.onmessage = (e) => {
     const ev = JSON.parse(e.data)
+    if (ev.type === 'config' && view === 'config' && !configDirty) openConfig(true)
     if (!['text', 'tool'].includes(ev.type)) refresh()
   }
 }
@@ -974,7 +1276,148 @@ $('brand').onclick = (e) => {
   e.preventDefault()
   select()
 }
-$('config-btn').onclick = openConfigModal
+$('config-btn').onclick = () => {
+  if (view === 'config' && configDirty) return
+  openConfig(true)
+}
+$('cfg-reset').onclick = $('cfg-reset-bottom').onclick = () => {
+  if (!configSaved) return
+  configDraft = clone(configSaved)
+  $('config-error').hidden = true
+  renderConfigView()
+}
+$('cfg-route-add-btn').onclick = () => {
+  if (!configDraft) return
+  const kind = $('cfg-route-kind').value
+  if (!kind || configDraft.routes[kind]) return
+  const fallbackGroup = ['large_context', 'research'].includes(kind)
+    ? 'intake'
+    : ['architecture', 'refactor', 'complex_debug'].includes(kind)
+      ? 'plan'
+      : 'implement'
+  configDraft.routes[kind] = [...(configDraft.routes[fallbackGroup] || configMeta.providers)]
+  renderConfigRoutes()
+  updateConfigDirtyState()
+}
+$('config-view').addEventListener('input', (e) => {
+  if (!configDraft) return
+  const el = e.target
+  if (el.dataset.cfgPfield && el.type !== 'checkbox') {
+    const card = el.closest('[data-cfg-provider]')
+    if (!card) return
+    const p = card.dataset.cfgProvider
+    configDraft.providers[p][el.dataset.cfgPfield] = el.value
+    updateConfigDirtyState()
+    return
+  }
+  const numKeys = ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs']
+  for (const key of numKeys) {
+    if (el.id === 'cfg-' + key) {
+      configDraft[key] = el.value === '' ? NaN : Number(el.value)
+      updateConfigFieldHints()
+      updateConfigDirtyState()
+      return
+    }
+  }
+})
+$('config-view').addEventListener('change', (e) => {
+  if (!configDraft) return
+  const el = e.target
+  if (el.id === 'cfg-permission') {
+    configDraft.permission = el.value
+    updateConfigDirtyState()
+    return
+  }
+  const boolKeys = ['fastPath', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']
+  for (const key of boolKeys) {
+    if (el.id === 'cfg-' + key) {
+      configDraft[key] = el.checked
+      if (key === 'allowFullAuto') syncConfigPermissionField()
+      updateConfigDirtyState()
+      return
+    }
+  }
+  if (el.dataset.cfgPfield && el.type === 'checkbox') {
+    const card = el.closest('[data-cfg-provider]')
+    if (!card) return
+    const p = card.dataset.cfgProvider
+    configDraft.providers[p][el.dataset.cfgPfield] = el.checked
+    if (el.dataset.cfgPfield === 'enabled') updateConfigProviderStatuses()
+    updateConfigDirtyState()
+  }
+})
+$('config-view').addEventListener('click', (e) => {
+  const btn = e.target.closest('button')
+  if (!btn || !configDraft) return
+  if (btn.id === 'cfg-restart-btn') {
+    const targetPort = configSaved?.port
+    busy(btn, async () => {
+      await api('/restart', {})
+      $('online').textContent = 'Starting'
+      $('led').className = ''
+      notice(
+        targetPort && targetPort !== configMeta.activePort
+          ? 'Daemon restarting on http://127.0.0.1:' + targetPort + '…'
+          : 'Daemon restarting…',
+      )
+    })
+    return
+  }
+  const row = btn.closest('[data-route-key]')
+  if (!row) return
+  const key = row.dataset.routeKey
+  const list = configDraft.routes[key]
+  if (!list) return
+  if (btn.dataset.routeMove) {
+    const idx = Number(btn.dataset.routeIdx)
+    const dir = Number(btn.dataset.routeMove)
+    const nextIdx = idx + dir
+    if (nextIdx >= 0 && nextIdx < list.length) {
+      ;[list[idx], list[nextIdx]] = [list[nextIdx], list[idx]]
+      renderConfigRoutes()
+      updateConfigDirtyState()
+    }
+    return
+  }
+  if (btn.dataset.routeRemove !== undefined) {
+    const idx = Number(btn.dataset.routeRemove)
+    if (list.length > 1) {
+      list.splice(idx, 1)
+      renderConfigRoutes()
+      updateConfigDirtyState()
+    }
+    return
+  }
+  if (btn.dataset.routeAdd) {
+    const p = btn.dataset.routeAdd
+    if (!list.includes(p)) {
+      list.push(p)
+      renderConfigRoutes()
+      updateConfigDirtyState()
+    }
+    return
+  }
+  if (btn.dataset.routeDelete) {
+    delete configDraft.routes[key]
+    renderConfigRoutes()
+    updateConfigDirtyState()
+  }
+})
+$('config-view').onsubmit = (e) => {
+  e.preventDefault()
+  busy($('cfg-save'), async () => {
+    $('cfg-save-bottom').disabled = true
+    try {
+      await saveConfigForm()
+    } catch (err) {
+      $('config-error').textContent = err.message
+      $('config-error').hidden = false
+      throw err
+    } finally {
+      updateConfigDirtyState()
+    }
+  })
+}
 $('back').onclick = () => {
   document.body.classList.add('queue')
   $('new').focus()
@@ -1052,6 +1495,11 @@ document.addEventListener('submit', (e) => {
 })
 
 document.addEventListener('keydown', (e) => {
+  if (view === 'config' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    if (configDirty) $('config-view').requestSubmit()
+    return
+  }
   if (e.target.id === 'gate-answer' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
     $('gate-form')?.requestSubmit()
@@ -1101,9 +1549,10 @@ async function connect() {
       initialized = true
       $('workspace').value = String(s.workspace ?? '').replace(/[\\/]+$/, '')
       $('fast').checked = s.fastPath
-      if (s.allowFullAuto) $('permission').add(new Option('Full auto', 'full_auto'))
+      syncCreateControls()
       $('permission').value = s.permission
-      updateFlowHints()
+    } else {
+      syncCreateControls()
     }
     ensureGlobalStream(s.latestSeq ?? 0)
     await load()
@@ -1120,6 +1569,7 @@ setInterval(() => {
     Object.values(status.health).some((h) => h.cooldown_until > Date.now()) || run?.status === 'cooldown'
   if (hasCooldown) {
     health()
+    if (view === 'config') updateConfigProviderStatuses()
     if (run?.status === 'cooldown') renderCooldown(run)
   }
 }, 1000)

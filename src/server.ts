@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { root, vendor } from './model.ts'
+import { configPath, kinds, names, root, saveConfig, vendor } from './model.ts'
 import { Engine } from './engine.ts'
 import type { Event } from './store.ts'
 import { changes, integrate } from './workspace.ts'
@@ -60,9 +60,10 @@ async function body(req: IncomingMessage) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
 }
-export function controlServer(engine: Engine, restart?: () => Promise<void>) {
+export function controlServer(engine: Engine, restart?: () => Promise<void>, cfgFile = configPath) {
   let ready = false,
-    closing = false
+    closing = false,
+    activePort = engine.cfg.port
   const server = createServer(async (req, res) => {
     const json = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -95,7 +96,10 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
           app: 'orca',
           ready,
           pid: process.pid,
-          port: engine.cfg.port,
+          port: activePort,
+          configPort: engine.cfg.port,
+          restartRequired: activePort !== 0 && engine.cfg.port !== activePort,
+          canRestart: !!restart,
           latestSeq: engine.store.latestSeq(),
           workspace: root,
           health: engine.store.health,
@@ -103,7 +107,13 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
           routes: engine.cfg.routes,
           allowFullAuto: engine.cfg.allowFullAuto,
           maxWorkers: engine.cfg.maxWorkers,
+          maxFailures: engine.cfg.maxFailures,
+          maxHandoffs: engine.cfg.maxHandoffs,
+          maxRevisions: engine.cfg.maxRevisions,
+          controlTimeoutMs: engine.cfg.controlTimeoutMs,
+          workerTimeoutMs: engine.cfg.workerTimeoutMs,
           fastPath: engine.cfg.fastPath,
+          approveRisks: engine.cfg.approveRisks,
           worktrees: engine.cfg.worktrees,
           crossReview: engine.cfg.crossReview,
           autoMerge: engine.cfg.autoMerge,
@@ -130,6 +140,26 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
         return stream(engine, res, url.searchParams.get('run') ?? '', after)
       }
       if (!get && path === '/api/doctor') return json(await engine.doctor())
+      if (path === '/api/config') {
+        if (get)
+          return json({
+            config: engine.cfg,
+            activePort,
+            restartRequired: activePort !== 0 && engine.cfg.port !== activePort,
+            canRestart: !!restart,
+            kinds: [...kinds],
+            providers: [...names],
+          })
+        const saved = saveConfig(data, cfgFile)
+        await engine.applyConfig(saved)
+        return json({
+          config: saved,
+          activePort,
+          restartRequired: activePort !== 0 && saved.port !== activePort,
+          canRestart: !!restart,
+          health: engine.store.health,
+        })
+      }
       if (!get && path === '/api/clear') {
         engine.clear(vendor.parse(data.provider))
         return json(engine.store.health)
@@ -198,7 +228,13 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
       }
       json(r)
     } catch (e) {
-      if (!res.headersSent) json({ error: e instanceof Error ? e.message : String(e) }, 400)
+      const err =
+        e instanceof z.ZodError
+          ? e.issues.map((i) => (i.path.length ? i.path.join('.') + ': ' : '') + i.message).join('; ')
+          : e instanceof Error
+            ? e.message
+            : String(e)
+      if (!res.headersSent) json({ error: err }, 400)
       else res.destroy()
     }
   })
@@ -208,6 +244,8 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>) {
       server.once('error', fail)
       server.listen(engine.cfg.port, '127.0.0.1', () => {
         server.off('error', fail)
+        const addr = server.address()
+        if (addr && typeof addr !== 'string') activePort = addr.port
         ok()
       })
     })

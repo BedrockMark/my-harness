@@ -48,11 +48,23 @@ export class Engine {
         const h = this.store.health[p]
         try {
           if (!this.cfg.providers[p].enabled) throw Error('Disabled')
-          h.detail = await this.adapter.doctor(p)
+          const res = await this.adapter.doctor(p)
+          h.detail = typeof res === 'string' ? res : res.detail
           h.available = true
+          if (typeof res !== 'string' && res.quota) {
+            h.quota = res.quota
+          } else if (p !== 'claude') {
+            delete h.quota
+          } else if (h.quota) {
+            const now = Date.now()
+            if (h.quota.fiveHour?.resetAt && h.quota.fiveHour.resetAt <= now) delete h.quota.fiveHour
+            if (h.quota.weekly?.resetAt && h.quota.weekly.resetAt <= now) delete h.quota.weekly
+            if (!h.quota.fiveHour && !h.quota.weekly) delete h.quota
+          }
         } catch (err) {
           h.detail = message(err)
           h.available = false
+          delete h.quota
         }
       }),
     )
@@ -83,6 +95,30 @@ export class Engine {
     Object.assign(this.store.health[p], { cooldown_until: 0, strikes: 0, failures: 0 })
     this.store.record(undefined, 'clear', { provider: p })
     this.schedule()
+  }
+  async applyConfig(next: Config) {
+    const providerChanged = names.some((p) => {
+      const a = this.cfg.providers[p]
+      const b = next.providers[p]
+      return (
+        a.enabled !== b.enabled ||
+        a.command !== b.command ||
+        a.allowApiKey !== b.allowApiKey ||
+        (p === 'agy' && a.model !== b.model)
+      )
+    })
+    // Mutate in place so shared references (such as CliAdapter) see updated settings immediately.
+    Object.assign(this.cfg, next)
+    for (const p of names) {
+      if (!this.cfg.providers[p].enabled) {
+        this.store.health[p].available = false
+        this.store.health[p].detail = 'Disabled'
+        delete this.store.health[p].quota
+      }
+    }
+    this.store.record(undefined, 'config', { updated: Date.now() }, false)
+    if (providerChanged) await this.doctor()
+    else this.schedule()
   }
   get(id: string) {
     const r = this.runs.get(id)
@@ -334,6 +370,11 @@ export class Engine {
           if (abort.signal.aborted) return
           if (e.type === 'session') a.session = e.value
           this.store.record(r, e.type, { ...meta, value: e.value }, e.type === 'session')
+        },
+        quota: (patch) => {
+          if (abort.signal.aborted) return
+          health.quota = { ...health.quota, ...patch, updated: Date.now() }
+          this.store.record(undefined, 'doctor', this.store.health)
         },
       })
       abort.signal.throwIfAborted()
