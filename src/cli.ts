@@ -17,8 +17,8 @@ import {
   temp,
   type Run,
 } from './model.ts'
-import { previewConfiguredRoutes } from './routing.ts'
-import type { Event } from './store.ts'
+import { auditModelCatalog, previewConfiguredRoutes } from './routing.ts'
+import { Store, type Event } from './store.ts'
 
 function readPort() {
   try {
@@ -30,7 +30,7 @@ function readPort() {
 const base = 'http://127.0.0.1:' + readPort()
 const help = [
   'pnpm orca start | status | restart | stop | doctor | models | clear PROVIDER',
-  'pnpm orca config | preset [efficiency|max_power|burst_saver] | routes [--profile NAME]',
+  'pnpm orca config | preset [efficiency|max_power|burst_saver] | routes [--profile NAME] | audit [--refresh]',
   'pnpm orca route KEY TARGET1 [TARGET2] [TARGET3]',
   'pnpm orca run [PROMPT] [--workspace DIR] [--profile NAME] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
   'pnpm orca list | show RUN [--watch] | watch RUN [--afterSeq N] | abort RUN',
@@ -161,6 +161,7 @@ async function main() {
     allowPositionals: true,
     options: {
       watch: { type: 'boolean' },
+      refresh: { type: 'boolean' },
       fast: { type: 'boolean' },
       'no-fast': { type: 'boolean' },
       'confirm-plan': { type: 'boolean' },
@@ -177,6 +178,20 @@ async function main() {
     },
   })
   if (!cmd || v.help || cmd === 'help') return console.log(help)
+  if (cmd === 'audit') {
+    const running = await ensure(Boolean(v.refresh))
+    if (running) {
+      if (v.refresh) await api('doctor', {})
+      return print(await api('audit'))
+    }
+    const cfg = config()
+    const store = new Store()
+    try {
+      return print(auditModelCatalog(cfg, store.health))
+    } finally {
+      store.db.close()
+    }
+  }
   if (cmd === 'config') {
     const running = await ensure(false)
     if (running) {

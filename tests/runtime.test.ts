@@ -400,6 +400,12 @@ test('HTTP config endpoint validates, persists to disk, and live-reloads engine'
   assert.equal(detectPreset(engine.cfg), 'burst_saver')
   assert.equal(engine.cfg.burstGuardPct, 20)
   assert(readFileSync(cfgFile, 'utf8').includes('\r\n'))
+
+  // GET /api/audit reports the active preset, route balance, and catalog drift summary.
+  const auditRes = (await (await fetch(url + '/api/audit')).json()) as any
+  assert.equal(auditRes.activePreset, 'burst_saver')
+  assert.equal(auditRes.summary.routeCount, 15)
+  assert(auditRes.unroutedModels && Array.isArray(auditRes.issues))
 })
 
 test('CLI model catalog parsers, effort flag resolution, route target parsing, and HTTP /assign', async (ctx) => {

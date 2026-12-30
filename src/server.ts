@@ -16,7 +16,7 @@ import {
   vendor,
 } from './model.ts'
 import { Engine } from './engine.ts'
-import { previewConfiguredRoutes } from './routing.ts'
+import { auditModelCatalog, previewConfiguredRoutes } from './routing.ts'
 import type { Event } from './store.ts'
 import { changes, integrate } from './workspace.ts'
 
@@ -159,6 +159,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
         return stream(engine, res, url.searchParams.get('run') ?? '', after)
       }
       if (!get && path === '/api/doctor') return json(await engine.doctor())
+      if (get && path === '/api/audit') return json(auditModelCatalog(engine.cfg, engine.store.health))
       if (path === '/api/config') {
         if (get)
           return json({

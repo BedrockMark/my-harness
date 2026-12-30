@@ -1,7 +1,10 @@
 import {
   applyPreset,
+  detectPreset,
   names,
   parseRouteTarget,
+  presetNames,
+  presets,
   type Config,
   type Control,
   type ModelOption,
@@ -353,4 +356,181 @@ export function previewConfiguredRoutes(cfg: Config, health: Record<Provider, He
     else out[key] = previewRoute(cfg, health, baseRun, makeTask(key))
   }
   return out
+}
+
+export type AuditIssue = {
+  scope: string
+  location: string
+  kind: 'unknown_model' | 'unsupported_effort' | 'forbidden_autonomous_mode' | 'control_timeout_risk'
+  target: string
+  detail: string
+}
+
+function matchesCatalogOption(opt: ModelOption, modelId: string): boolean {
+  return opt.id === modelId || Boolean(opt.effortModels && Object.values(opt.effortModels).includes(modelId))
+}
+
+function collectUsedModels(cfg: Config): Set<string> {
+  const used = new Set<string>()
+  for (const p of names) {
+    if (cfg.providers[p].model) used.add(p + ':' + cfg.providers[p].model)
+  }
+  for (const entries of Object.values(cfg.routes)) {
+    for (const entry of entries) {
+      const parsed = parseRouteTarget(entry)
+      const model = parsed.model || cfg.providers[parsed.provider].model
+      if (model) used.add(parsed.provider + ':' + model)
+    }
+  }
+  return used
+}
+
+export function auditModelCatalog(cfg: Config, health: Record<Provider, Health>) {
+  const activePreset = detectPreset(cfg)
+  const catalogs = Object.fromEntries(
+    names.map((p) => {
+      const models = health[p]?.models ?? []
+      return [
+        p,
+        {
+          available: !!health[p]?.available,
+          catalogLoaded: models.length > 0,
+          modelCount: models.length,
+          quota: health[p]?.quota ?? null,
+          models: models.map((m) => ({
+            id: m.id,
+            label: m.label,
+            ...(m.description ? { description: m.description } : {}),
+            ...(m.efforts ? { efforts: m.efforts } : {}),
+            ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+            ...(m.isDefault ? { isDefault: m.isDefault } : {}),
+          })),
+        },
+      ]
+    }),
+  )
+
+  const activeUsed = collectUsedModels(cfg)
+  const efficiencyUsed = collectUsedModels(applyPreset(cfg, 'efficiency'))
+  const isMatched = (p: Provider, opt: ModelOption, used: Set<string>) => {
+    for (const item of used) {
+      if (!item.startsWith(p + ':')) continue
+      if (matchesCatalogOption(opt, item.slice(p.length + 1))) return true
+    }
+    return false
+  }
+  const unroutedModels = Object.fromEntries(
+    names.map((p) => {
+      const models = health[p]?.models ?? []
+      const unrouted = models
+        .map((opt) => ({
+          id: opt.id,
+          label: opt.label,
+          ...(opt.description ? { description: opt.description } : {}),
+          ...(opt.efforts ? { efforts: opt.efforts } : {}),
+          ...(opt.defaultEffort ? { defaultEffort: opt.defaultEffort } : {}),
+          ...(opt.isDefault ? { isDefault: opt.isDefault } : {}),
+          inActiveConfig: isMatched(p, opt, activeUsed),
+          inEfficiencyPreset: isMatched(p, opt, efficiencyUsed),
+          flaggedAutonomous: /orchestrator/i.test(opt.id),
+        }))
+        .filter((m) => !m.inActiveConfig || !m.inEfficiencyPreset)
+      return [p, unrouted]
+    }),
+  )
+
+  const issues: AuditIssue[] = []
+  const inspectEntry = (scope: string, location: string, p: Provider, rawModel: string | undefined, rawEffort: string | undefined, c: Config, routeKey?: string) => {
+    const models = health[p]?.models ?? []
+    const { model, effort } = resolveModelEffort(c, p, rawModel, rawEffort, models)
+    const target = p + (model ? ':' + model : '') + (effort ? '@' + effort : '')
+    if (/orchestrator/i.test(model) || ['ultra', 'persistent'].includes(effort.toLowerCase())) {
+      issues.push({
+        scope,
+        location,
+        kind: 'forbidden_autonomous_mode',
+        target,
+        detail: 'Nested orchestrators, ultra subagent spawning, and persistent 24h loops conflict with Orca control/timeouts',
+      })
+    }
+    if (models.length && model) {
+      const opt = models.find((m) => matchesCatalogOption(m, model))
+      if (!opt) {
+        issues.push({
+          scope,
+          location,
+          kind: 'unknown_model',
+          target,
+          detail: 'Model is not present in the cached/live CLI catalog for ' + p,
+        })
+      } else if (effort && opt.efforts?.length && !opt.efforts.includes(effort)) {
+        issues.push({
+          scope,
+          location,
+          kind: 'unsupported_effort',
+          target,
+          detail: 'Effort "' + effort + '" is not in supported efforts: ' + opt.efforts.join(', '),
+        })
+      }
+    }
+    if ((routeKey === 'intake' || routeKey === 'review') && ['xhigh', 'max'].includes(effort.toLowerCase())) {
+      issues.push({
+        scope,
+        location,
+        kind: 'control_timeout_risk',
+        target,
+        detail:
+          routeKey === 'review'
+            ? 'Review runs test suites inside 180s controlTimeoutMs; keep effort <= high'
+            : 'Intake is a light read-only spec step inside 180s controlTimeoutMs; keep effort <= high',
+      })
+    }
+  }
+
+  const scopes: { scope: string; cfg: Config }[] = [
+    { scope: 'active', cfg },
+    ...presetNames.map((n) => ({ scope: 'preset:' + n, cfg: applyPreset(cfg, n) })),
+  ]
+  for (const { scope, cfg: c } of scopes) {
+    for (const p of names) {
+      inspectEntry(scope, 'providers.' + p, p, c.providers[p].model, c.providers[p].effort, c)
+    }
+    for (const [key, entries] of Object.entries(c.routes)) {
+      entries.forEach((entry, i) => {
+        const parsed = parseRouteTarget(entry)
+        inspectEntry(scope, 'routes.' + key + '[' + i + ']', parsed.provider, parsed.model, parsed.effort, c, key)
+      })
+    }
+  }
+
+  const primaryByProvider: Record<Provider, number> = { agy: 0, claude: 0, codex: 0 }
+  const primaryByEffort: Record<string, number> = {}
+  let bareFallbackSlots = 0
+  for (const entries of Object.values(cfg.routes)) {
+    const first = parseRouteTarget(entries[0])
+    primaryByProvider[first.provider]++
+    const resolvedFirst = resolveModelEffort(cfg, first.provider, first.model, first.effort, health[first.provider]?.models)
+    const effKey = resolvedFirst.effort || 'default'
+    primaryByEffort[effKey] = (primaryByEffort[effKey] ?? 0) + 1
+    for (const entry of entries) {
+      const parsed = parseRouteTarget(entry)
+      if (!parsed.model || !parsed.effort) bareFallbackSlots++
+    }
+  }
+
+  return {
+    activePreset,
+    summary: {
+      activePreset,
+      routeCount: Object.keys(cfg.routes).length,
+      primaryByProvider,
+      primaryByEffort,
+      bareFallbackSlots,
+      presetNames: [...presetNames],
+      presetCount: Object.keys(presets).length,
+    },
+    catalogs,
+    unroutedModels,
+    issues,
+  }
 }

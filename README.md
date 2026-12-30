@@ -43,6 +43,7 @@ pnpm orca models
 pnpm orca config
 pnpm orca preset efficiency
 pnpm orca routes
+pnpm orca audit --refresh
 pnpm orca route fast codex:gpt-6.3-astra@medium claude:sonnet@medium agy:gemini-helium@high
 pnpm orca assign RUN TASK --provider claude --model opus --effort xhigh
 pnpm orca assign RUN --stage review --provider codex --model gpt-6.3-astra --effort high
@@ -99,6 +100,7 @@ After changing the port, stop the daemon from the existing console and start it 
   By default, the four API key variables in the spec are stripped.
   Opting in only passes through that provider's variables. Check the CLI's own account and billing settings.
 - All 15 routes (`intake`, `plan`, `review`, `fast`, and all 11 task kinds) are materialized explicitly in `orchestrator.config.json` using `provider` or `provider:model@effort` entries. Unconfigured minimal configs fall back via `routeGroup` (and `fast` falls back to `implement`).
+- When new CLI models launch or old models retire, run `pnpm orca audit --refresh` (or `node src/cli.ts audit` offline) to detect unrouted models, unsupported efforts, banned autonomous modes, and 180s control-stage risks. Follow the reusable recalibration workflow in [.agents/skills/recalibrate-routes/SKILL.md](.agents/skills/recalibrate-routes/SKILL.md).
 - Windows npm shims resolve to the JS entry point. Prompts go through UTF-8 stdin.
   The installed agy build uses -p= with stream-json input and output. Resume uses --resume.
   Codex uses exec resume. Claude uses --resume.

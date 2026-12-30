@@ -18,7 +18,7 @@ import {
 import { Store } from '../src/store.ts'
 import { Engine } from '../src/engine.ts'
 import { integrate } from '../src/workspace.ts'
-import { resetTime } from '../src/routing.ts'
+import { auditModelCatalog, resetTime } from '../src/routing.ts'
 
 // Non-Git fixtures live under the project's ignored temp directory.
 process.env.GIT_CEILING_DIRECTORIES = temp
@@ -550,4 +550,49 @@ test('per-run profile override, writer-only crossReview primary, and planner pin
   assert.equal(reviewReq.provider, 'codex')
   assert.equal(reviewReq.model, 'gpt-6.3-astra')
   assert.equal(reviewReq.effort, 'high')
+})
+
+test('auditModelCatalog validates presets, detects new unrouted models, and flags invalid targets', () => {
+  const mkHealth = (models: Record<'agy' | 'claude' | 'codex', any[]>) => ({
+    agy: { available: true, detail: 'Ready', failures: 0, strikes: 0, cooldown_until: 0, models: models.agy },
+    claude: { available: true, detail: 'Ready', failures: 0, strikes: 0, cooldown_until: 0, models: models.claude },
+    codex: { available: true, detail: 'Ready', failures: 0, strikes: 0, cooldown_until: 0, models: models.codex },
+  })
+  const cleanHealth = mkHealth({
+    agy: [
+      { id: 'gemini-4-neon', label: 'Gemini Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      { id: 'gemini-helium', label: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      { id: 'gemini-4-carbon', label: 'Gemini Carbon', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+    ],
+    claude: [
+      { id: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { id: 'sonnet', label: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { id: 'fable', label: 'Fable', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    ],
+    codex: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultEffort: 'low' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6.4-nova', label: 'GPT-6.4-Nova', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+    ],
+  })
+  const cfg = defaultConfig('efficiency')
+  const report = auditModelCatalog(cfg, cleanHealth)
+  assert.equal(report.activePreset, 'efficiency')
+  assert.equal(report.summary.bareFallbackSlots, 0)
+  assert.deepEqual(report.summary.primaryByProvider, { agy: 5, claude: 5, codex: 5 })
+  assert.equal(report.issues.length, 0)
+  assert(report.unroutedModels.codex.some((m) => m.id === 'gpt-6.4-nova'))
+  assert(report.unroutedModels.agy.some((m) => m.id === 'gemini-pro-orchestrator-neon' && m.flaggedAutonomous))
+
+  // Inject bad targets and verify each issue category is flagged.
+  const broken = structuredClone(cfg)
+  broken.routes.review = ['codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-carbon@xhigh', 'claude:retired-model@high']
+  broken.routes.implement = ['codex:gpt-6.3-astra@ultra', 'agy:gemini-pro-orchestrator-neon', 'claude:opus@high']
+  const badReport = auditModelCatalog(broken, cleanHealth)
+  const kinds = new Set(badReport.issues.filter((i) => i.scope === 'active').map((i) => i.kind))
+  assert(kinds.has('control_timeout_risk'))
+  assert(kinds.has('unsupported_effort'))
+  assert(kinds.has('unknown_model'))
+  assert(kinds.has('forbidden_autonomous_mode'))
 })
