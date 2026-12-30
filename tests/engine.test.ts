@@ -284,6 +284,7 @@ test('parallel Git branches, dry run, conflict, merge confirmation and cleanup',
   git('config', 'user.name', 'Orca Test')
   git('commit', '--allow-empty', '-m', 'base')
   cfg.worktrees = true
+  cfg.confirmPlan = false
   const r = start()
   await until(r, 'waiting')
   assert.equal(r.gates.at(-1)?.kind, 'merge_confirm', r.gates.at(-1)?.message)
@@ -349,4 +350,111 @@ test('repaired control stage clears repair before gate, review escalation preser
   await until(r, 'completed')
   assert.equal(r.tasks[0].next, undefined)
   assert.equal(r.revisions, 1)
+})
+
+test('confirmPlan pauses multi-task plans with specialty routing and applies model/effort overrides while fast-path runs straight through', async (ctx) => {
+  const { engine, cfg, mock, start } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return spec
+    if (q.stage === 'plan')
+      return {
+        tasks: [
+          { ...task('ui', 'web'), kind: 'frontend_ui' },
+          { ...task('arch', 'src/core'), kind: 'architecture' },
+          { ...task('code', 'src/app'), kind: 'implement' },
+          { ...task('doc', 'docs'), kind: 'docs' },
+        ],
+        blockers: [],
+        risks: [],
+      }
+    if (q.stage === 'review') return approve
+    return 'ok'
+  })
+  cfg.confirmPlan = true
+  const r = start()
+  await until(r, 'waiting')
+  const gate = r.gates.at(-1)!
+  assert.equal(gate.kind, 'approval')
+
+  // Verify specialty defaults before any user override.
+  const intakeReq = mock.requests.find((q) => q.stage === 'intake')!
+  assert.equal(intakeReq.provider, 'agy')
+  assert.equal(intakeReq.model, 'gemini-4-carbon')
+  assert.equal(intakeReq.effort, 'high')
+  const planReq = mock.requests.find((q) => q.stage === 'plan')!
+  assert.equal(planReq.provider, 'claude')
+  assert.equal(planReq.model, 'opus')
+  assert.equal(planReq.effort, 'xhigh')
+
+  const preview = engine.preview(r)
+  assert.equal(preview.tasks.ui.provider, 'agy')
+  assert.equal(preview.tasks.ui.model, 'gemini-4-neon')
+  assert.equal(preview.tasks.ui.effort, 'xhigh')
+  assert.equal(preview.tasks.doc.provider, 'agy')
+  assert.equal(preview.tasks.doc.model, 'gemini-helium')
+  assert.equal(preview.tasks.doc.effort, 'high')
+  assert.equal(preview.tasks.arch.provider, 'claude')
+  assert.equal(preview.tasks.arch.model, 'opus')
+  assert.equal(preview.tasks.code.provider, 'codex')
+  assert.equal(preview.tasks.code.model, 'gpt-6.3-astra')
+  assert.equal(preview.tasks.code.effort, 'xhigh')
+
+  // Override one task and the review stage when approving the plan.
+  engine.answer(r, gate.id, 'approve', {
+    tasks: [{ id: 'ui', provider: 'agy', model: 'gemini-4-carbon', effort: 'high' }],
+    stageOverrides: { review: { provider: 'claude', model: 'fable', effort: 'max' } },
+  })
+  await until(r, 'completed')
+
+  const uiReq = mock.requests.find((q) => q.task === 'ui')!
+  assert.equal(uiReq.provider, 'agy')
+  assert.equal(uiReq.model, 'gemini-4-carbon')
+  assert.equal(uiReq.effort, 'high')
+  const uiAttempt = r.attempts.find((a) => a.task === 'ui')!
+  assert.equal(uiAttempt.model, 'gemini-4-carbon')
+  assert.equal(uiAttempt.effort, 'high')
+
+  const reviewReq = mock.requests.find((q) => q.stage === 'review')!
+  assert.equal(reviewReq.provider, 'claude')
+  assert.equal(reviewReq.model, 'fable')
+  assert.equal(reviewReq.effort, 'max')
+
+  // Fast-path skips confirmPlan and uses config defaults directly.
+  const fastRun = engine.submit({ workspace_path: r.workspace_path, raw_prompt: 'Quick fix', fastPath: true })
+  // Make intake return simple:true for this run.
+  const origRespond = mock.respond
+  mock.respond = (q) => (q.stage === 'intake' ? { ...spec, simple: true } : origRespond(q))
+  await until(fastRun, 'completed')
+  assert.equal(fastRun.gates.length, 0)
+  const fastWorker = mock.requests.find((q) => q.stage === 'work' && q.task === 'main')!
+  assert.equal(fastWorker.provider, 'codex')
+  assert.equal(fastWorker.model, 'gpt-6.3-astra')
+  assert.equal(fastWorker.effort, 'xhigh')
+})
+
+test('cooldown fallback does not leak previous provider model/effort and mid-run assign updates pending tasks', async (ctx) => {
+  const { engine, cfg, mock, start } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return spec
+    if (q.stage === 'plan')
+      return { tasks: [task('a', 'a'), task('b', 'b', ['a'])], blockers: [], risks: [] }
+    if (q.stage === 'review') return approve
+    if (q.task === 'a' && q.provider === 'codex') throw Error('429 retry after 15m')
+    return 'ok'
+  })
+  cfg.confirmPlan = true
+  const r = start()
+  await until(r, 'waiting')
+  const gate = r.gates.at(-1)!
+  engine.assign(r, { tasks: [{ id: 'a', provider: 'codex', model: 'gpt-6.3-astra', effort: 'max' }] })
+  assert.equal(engine.preview(r).tasks.a.effort, 'max')
+  // Resetting provider to null restores automatic routing.
+  engine.assign(r, { tasks: [{ id: 'b', provider: 'agy', model: 'gemini-helium', effort: 'high' }] })
+  assert.equal(engine.preview(r).tasks.b.model, 'gemini-helium')
+  engine.assign(r, { tasks: [{ id: 'b', provider: null }] })
+  assert.equal(engine.preview(r).tasks.b.provider, 'codex')
+
+  engine.answer(r, gate.id, 'approve')
+  await until(r, 'completed')
+  const fallbackReq = mock.requests.find((q) => q.task === 'a' && q.provider === 'claude')!
+  assert.equal(fallbackReq.model, 'opus')
+  assert.equal(fallbackReq.effort, 'xhigh')
 })

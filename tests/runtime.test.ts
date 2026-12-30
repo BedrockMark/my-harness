@@ -3,8 +3,18 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { config, names, temp, type Request, type Stream } from '../src/model.ts'
-import { decoder, flags, parseAgyQuota, parseClaudeRateLimit, parseCodexQuota } from '../src/adapters.ts'
+import { config, formatRouteTarget, names, parseRouteTarget, temp, type Request, type Stream } from '../src/model.ts'
+import {
+  decoder,
+  flags,
+  parseAgyModels,
+  parseAgyQuota,
+  parseClaudeModels,
+  parseClaudeRateLimit,
+  parseCodexModels,
+  parseCodexQuota,
+  resolveCliModel,
+} from '../src/adapters.ts'
 import { environment, invoke } from '../src/process.ts'
 import { controlServer } from '../src/server.ts'
 import { Engine } from '../src/engine.ts'
@@ -369,4 +379,189 @@ test('HTTP config endpoint validates, persists to disk, and live-reloads engine'
   assert.equal(runRes.status, 201)
   const { id } = (await runRes.json()) as { id: string }
   await post('runs/' + id + '/abort', {})
+})
+
+test('CLI model catalog parsers, effort flag resolution, route target parsing, and HTTP /assign', async (ctx) => {
+  const agyModels = parseAgyModels(
+    [
+      'Fetching available models...',
+      'gemini-4-neon-high\tGemini Neon (High)',
+      'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+      'gemini-4-neon-low\tGemini Neon (Low)',
+      'gemini-4-carbon-high\tGemini Carbon (High)',
+      'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+    ].join('\n'),
+  )
+  assert.equal(agyModels.length, 3)
+  assert.deepEqual(agyModels[0].efforts, ['low', 'high', 'xhigh'])
+  assert.equal(agyModels[0].effortModels?.xhigh, 'gemini-4-neon-xhigh')
+  assert.equal(agyModels[2].id, 'gemini-pro-orchestrator-neon')
+  assert.equal(agyModels[2].efforts, undefined)
+
+  const codexModels = parseCodexModels({
+    result: {
+      data: [
+        {
+          id: 'gpt-6.3-astra',
+          displayName: 'GPT-6.3-Astra',
+          defaultReasoningEffort: 'low',
+          isDefault: true,
+          hidden: false,
+          supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }, { reasoningEffort: 'low' }],
+        },
+        { id: 'hidden-model', hidden: true },
+      ],
+    },
+  })
+  assert.equal(codexModels.length, 1)
+  assert.deepEqual(codexModels[0].efforts, ['low', 'xhigh'])
+  assert.equal(codexModels[0].isDefault, true)
+
+  const claudeModels = parseClaudeModels({
+    response: {
+      response: {
+        models: [
+          { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default' },
+          {
+            value: 'opus',
+            resolvedModel: 'claude-opus-5-6',
+            displayName: 'Opus',
+            supportsEffort: true,
+            supportedEffortLevels: ['high', 'low', 'xhigh'],
+          },
+        ],
+      },
+    },
+  })
+  assert.equal(claudeModels.length, 1)
+  assert.equal(claudeModels[0].id, 'opus')
+  assert.equal(claudeModels[0].label, 'Opus (claude-opus-5-6)')
+  assert.deepEqual(claudeModels[0].efforts, ['low', 'high', 'xhigh'])
+  assert.equal(claudeModels[0].isDefault, true)
+
+  // Verify agy grouped variant resolution & provider flags.
+  assert.deepEqual(resolveCliModel('agy', 'gemini-4-neon', 'xhigh', agyModels), {
+    model: 'gemini-4-neon-xhigh',
+    effort: '',
+  })
+  const baseReq = (provider: 'agy' | 'claude' | 'codex', resume?: string): Request => ({
+    provider,
+    cwd: temp,
+    prompt: 'hi',
+    stage: 'work',
+    permission: 'workspace_write',
+    resume,
+    timeout: 5000,
+    signal: new AbortController().signal,
+    emit: () => {},
+  })
+  const agyArgs = flags(baseReq('agy'), 'gemini-4-neon', undefined, 'xhigh', agyModels)
+  assert(agyArgs.includes('--model') && agyArgs.includes('gemini-4-neon-xhigh'))
+  assert(!agyArgs.includes('--effort'))
+  const claudeArgs = flags(baseReq('claude'), 'opus', undefined, 'xhigh', claudeModels)
+  assert.deepEqual(claudeArgs.slice(0, 4), ['--model', 'opus', '--effort', 'xhigh'])
+  const codexArgs = flags(baseReq('codex', 'thr-1'), 'gpt-6.3-astra', undefined, 'xhigh', codexModels)
+  assert.equal(codexArgs[0], 'exec')
+  assert(codexArgs.includes('resume') && codexArgs.includes('thr-1'))
+  assert(codexArgs.includes('--model') && codexArgs.includes('gpt-6.3-astra'))
+  assert(codexArgs.includes('--effort') && codexArgs.includes('xhigh'))
+
+  // Route target parsing and formatting.
+  assert.deepEqual(parseRouteTarget('agy:gemini-4-carbon@high'), {
+    provider: 'agy',
+    model: 'gemini-4-carbon',
+    effort: 'high',
+  })
+  assert.equal(formatRouteTarget({ provider: 'codex' }), 'codex')
+  assert.equal(formatRouteTarget({ provider: 'agy', model: 'gemini-helium', effort: 'high' }), 'agy:gemini-helium@high')
+
+  // HTTP /assign and /gate with overrides + preview.
+  const cfg = config()
+  cfg.port = 0
+  cfg.confirmPlan = true
+  cfg.worktrees = false
+  const store = new Store(':memory:')
+  const seen: Request[] = []
+  const engine = new Engine(store, cfg, {
+    async doctor(p) {
+      return {
+        detail: 'Ready',
+        models: p === 'agy' ? agyModels : p === 'codex' ? codexModels : claudeModels,
+      }
+    },
+    async execute(q) {
+      seen.push(q)
+      q.emit({ type: 'session', value: 's-' + seen.length })
+      if (q.stage === 'intake')
+        return JSON.stringify({
+          goal: 'build',
+          nonGoals: [],
+          facts: [],
+          acceptance: [{ statement: 'ok', source: 'user' }],
+          simple: false,
+          singleFile: '',
+          questions: [],
+          risks: [],
+        })
+      if (q.stage === 'plan')
+        return JSON.stringify({
+          tasks: [{ id: 't1', goal: 'do ui', kind: 'frontend_ui', provider: null, depends: [], owned_paths: ['ui.txt'], contract: '' }],
+          blockers: [],
+          risks: [],
+        })
+      if (q.stage === 'review') return JSON.stringify({ verdict: 'approve', task: '', report: 'ok', instructions: '' })
+      return 'done'
+    },
+  })
+  const app = controlServer(engine)
+  await app.listen()
+  ctx.after(() => app.shutdown())
+  const address = app.server.address()
+  assert(address && typeof address !== 'string')
+  const url = 'http://127.0.0.1:' + address.port
+  const post = (path: string, data: unknown) =>
+    fetch(url + '/api/' + path, {
+      method: 'POST',
+      headers: { 'x-orca': '1', 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+
+  const statusData = (await (await fetch(url + '/api/status')).json()) as any
+  assert.equal(statusData.health.agy.models.length, 3)
+  assert.equal(statusData.health.codex.models[0].id, 'gpt-6.3-astra')
+
+  const { id } = (await (await post('runs', { workspace_path: temp, raw_prompt: 'Build UI' })).json()) as any
+  let detail: any
+  for (let i = 0; i < 200; i++) {
+    detail = await (await fetch(url + '/api/runs/' + id)).json()
+    if (detail.status === 'waiting') break
+    await delay(10)
+  }
+  assert.equal(detail.status, 'waiting')
+  assert.equal(detail.preview.tasks.t1.provider, 'agy')
+  assert.equal(detail.preview.tasks.t1.model, 'gemini-4-neon')
+
+  const assignRes = await post('runs/' + id + '/assign', {
+    tasks: [{ id: 't1', provider: 'codex', model: 'gpt-6.3-astra', effort: 'high' }],
+  })
+  assert.equal(assignRes.status, 200)
+  const assigned = (await assignRes.json()) as any
+  assert.equal(assigned.preview.tasks.t1.provider, 'codex')
+  assert.equal(assigned.preview.tasks.t1.effort, 'high')
+
+  const gateId = assigned.gates.at(-1).id
+  const gateRes = await post('runs/' + id + '/gate', {
+    id: gateId,
+    answer: 'approve',
+    stageOverrides: { review: { provider: 'claude', model: 'opus', effort: 'max' } },
+  })
+  assert.equal(gateRes.status, 200)
+  for (let i = 0; i < 200; i++) {
+    detail = await (await fetch(url + '/api/runs/' + id)).json()
+    if (detail.status === 'completed') break
+    await delay(10)
+  }
+  assert.equal(detail.status, 'completed')
+  assert.equal(seen.find((q) => q.task === 't1')?.effort, 'high')
+  assert.equal(seen.find((q) => q.stage === 'review')?.effort, 'max')
 })

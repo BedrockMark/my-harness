@@ -4,10 +4,12 @@ import { resolve, isAbsolute } from 'node:path'
 import {
   names,
   submission,
+  assignmentInput,
   controls,
   validatePlan,
   validateSpec,
   type Adapter,
+  type AssignmentInput,
   type Attempt,
   type Config,
   type Control,
@@ -15,6 +17,7 @@ import {
   type Plan,
   type Provider,
   type Run,
+  type RunPreview,
   type Stage,
   type Submission,
   type Task,
@@ -23,7 +26,7 @@ import {
 import { Store } from './store.ts'
 import { conflicts, startTask, prepare, finishTask, integrate, cleanup } from './workspace.ts'
 import { workerPrompt, lastAttempt, parseOutput, controlPrompt } from './prompts.ts'
-import { limited, resetTime, route } from './routing.ts'
+import { limited, previewRoute, resetTime, route } from './routing.ts'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 2000)
 const uuid = () => randomUUID()
@@ -51,6 +54,9 @@ export class Engine {
           const res = await this.adapter.doctor(p)
           h.detail = typeof res === 'string' ? res : res.detail
           h.available = true
+          if (typeof res !== 'string' && res.models?.length) {
+            h.models = res.models
+          }
           if (typeof res !== 'string' && res.quota) {
             h.quota = res.quota
           } else if (p !== 'claude') {
@@ -125,6 +131,79 @@ export class Engine {
     if (!r) throw Error('Run not found')
     return r
   }
+  preview(r: Run): RunPreview {
+    const tasks: RunPreview['tasks'] = {}
+    const counts = new Map<Provider, number>()
+    for (const t of r.tasks) {
+      const resolved = previewRoute(this.cfg, this.store.health, r, t)
+      tasks[t.id] = resolved
+      counts.set(resolved.provider, (counts.get(resolved.provider) ?? 0) + 1)
+    }
+    const projectedPrimary = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
+    return {
+      stages: {
+        intake: previewRoute(this.cfg, this.store.health, r, undefined, 'intake'),
+        plan: previewRoute(this.cfg, this.store.health, r, undefined, 'plan'),
+        review: previewRoute(this.cfg, this.store.health, r, undefined, 'review', projectedPrimary),
+      },
+      tasks,
+    }
+  }
+  assign(r: Run, input: AssignmentInput, recordEvent = true) {
+    if (['completed', 'aborted'].includes(r.status)) throw Error('Run is already finished')
+    const parsed = assignmentInput.parse(input)
+    for (const item of parsed.tasks ?? []) {
+      const t = r.tasks.find((x) => x.id === item.id)
+      if (!t) throw Error('Unknown task ' + item.id)
+      if (!['pending', 'cooldown'].includes(t.status) || [...this.jobs].some((j) => j.task === t))
+        throw Error('Task is no longer editable: ' + t.id)
+    }
+    for (const item of parsed.tasks ?? []) {
+      const t = r.tasks.find((x) => x.id === item.id)!
+      if (item.provider === null) {
+        t.provider = null
+        delete t.model
+        delete t.effort
+        delete t.assignedBy
+      } else if (item.provider !== undefined) {
+        t.provider = item.provider
+        if (item.model) t.model = item.model
+        else delete t.model
+        if (item.effort) t.effort = item.effort
+        else delete t.effort
+        t.assignedBy = 'user'
+      } else {
+        if (item.model !== undefined) {
+          if (item.model) t.model = item.model
+          else delete t.model
+        }
+        if (item.effort !== undefined) {
+          if (item.effort) t.effort = item.effort
+          else delete t.effort
+        }
+        if (t.provider) t.assignedBy = 'user'
+      }
+    }
+    if (parsed.stageOverrides) {
+      for (const stage of ['intake', 'plan', 'review'] as const) {
+        const ov = parsed.stageOverrides[stage]
+        if (!ov) continue
+        r.stageOverrides ??= {}
+        const clean = {
+          ...(ov.provider ? { provider: ov.provider } : {}),
+          ...(ov.model ? { model: ov.model } : {}),
+          ...(ov.effort ? { effort: ov.effort } : {}),
+        }
+        if (!Object.keys(clean).length) delete r.stageOverrides[stage]
+        else r.stageOverrides[stage] = clean
+      }
+      if (r.stageOverrides && !Object.keys(r.stageOverrides).length) delete r.stageOverrides
+    }
+    if (recordEvent) {
+      this.store.record(r, 'assign', parsed)
+      this.schedule()
+    }
+  }
   submit(input: Submission) {
     const body = submission.parse(input)
     if (!isAbsolute(body.workspace_path)) throw Error('Absolute workspace path required')
@@ -182,13 +261,16 @@ export class Engine {
     delete r.repair
     this.store.record(r, 'completed', { report: r.report, merged: r.merged })
   }
-  answer(r: Run, id: string, answer: string) {
+  answer(r: Run, id: string, answer: string, overrides?: AssignmentInput) {
     const g = r.gates.at(-1)
     if (r.status !== 'waiting' || !g || g.id !== id || !answer.trim()) throw Error('Invalid or stale gate')
     if (g.kind === 'approval' && !['approve', 'reject'].includes(answer)) throw Error('Use approve or reject')
     if (g.kind === 'merge_confirm') {
       if (!['merge', 'skip', 'reject'].includes(answer)) throw Error('Use merge, skip or reject')
       if (answer === 'merge') integrate(r, true)
+    }
+    if (g.kind === 'approval' && answer === 'approve' && overrides) {
+      this.assign(r, overrides, false)
     }
     g.answer = answer
     g.resolved = Date.now()
@@ -205,7 +287,15 @@ export class Engine {
     }
     this.enter(r, g.kind === 'approval' ? 'work' : r.stage)
   }
-  manual(r: Run, id: string, mode: 'resume' | 'handoff', note: string, provider?: Provider) {
+  manual(
+    r: Run,
+    id: string,
+    mode: 'resume' | 'handoff',
+    note: string,
+    provider?: Provider,
+    model?: string,
+    effort?: string,
+  ) {
     const t = r.tasks.find((t) => t.id === id)
     if (!t || t.cleaned || r.merged || [...this.jobs].some((j) => j.run === r))
       throw Error('Task unavailable, merged or still running')
@@ -219,7 +309,15 @@ export class Engine {
       g.resolved = Date.now()
     }
     for (const x of r.tasks) if (x.status === 'aborted') x.status = 'pending'
-    t.next = { mode, note, provider }
+    const cleanModel = model?.trim() || undefined
+    const cleanEffort = effort?.trim() || undefined
+    t.next = {
+      mode,
+      note,
+      provider,
+      ...(cleanModel ? { model: cleanModel } : {}),
+      ...(cleanEffort ? { effort: cleanEffort } : {}),
+    }
     t.status = 'pending'
     delete r.report
     this.enter(r, 'work')
@@ -303,7 +401,7 @@ export class Engine {
         delete r.wake
         const job: Job = { run: r, task: t, abort: new AbortController() }
         this.jobs.add(job)
-        job.promise = this.execute(job, choice.ready)
+        job.promise = this.execute(job, choice.ready, choice.model, choice.effort)
           .catch((e) => {
             if (t && t.status === 'running') t.status = 'pending'
             this.gate(r, 'escalation', message(e), t?.id)
@@ -324,7 +422,7 @@ export class Engine {
     }
     return wake
   }
-  async execute(job: Job, p: Provider) {
+  async execute(job: Job, p: Provider, model = '', effort = '') {
     const { run: r, task: t, abort } = job
     const stage = r.stage
     const last = lastAttempt(r, t)
@@ -343,6 +441,8 @@ export class Engine {
     const a: Attempt = {
       id: uuid(),
       provider: p,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       task: t?.id,
       stage,
       status: 'running',
@@ -353,7 +453,14 @@ export class Engine {
     if (t) delete t.next
     this.store.record(r, 'attempt', a)
     const health = this.store.health[p]
-    const meta = { attempt: a.id, task: a.task, provider: p, stage }
+    const meta = {
+      attempt: a.id,
+      task: a.task,
+      provider: p,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      stage,
+    }
     let output: string
     try {
       output = await this.adapter.execute({
@@ -361,6 +468,8 @@ export class Engine {
         stage,
         task: t?.id,
         provider: p,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         resume,
         cwd: t?.cwd ?? r.workspace_path,
         signal: abort.signal,
@@ -430,37 +539,45 @@ export class Engine {
         return this.gate(r, 'escalation', s.questions.join('\n'))
       }
       if (useFastPath && s.simple) {
-        return this.acceptPlan(r, {
-          tasks: [
-            {
-              id: 'main',
-              goal: s.goal,
-              owned_paths: [s.singleFile],
-              kind: 'implement',
-              provider: null,
-              depends: [],
-              contract: '',
-            },
-          ],
-          blockers: [],
-          risks: [],
-        })
+        return this.acceptPlan(
+          r,
+          {
+            tasks: [
+              {
+                id: 'main',
+                goal: s.goal,
+                owned_paths: [s.singleFile],
+                kind: 'implement',
+                provider: null,
+                depends: [],
+                contract: '',
+              },
+            ],
+            blockers: [],
+            risks: [],
+          },
+          true,
+        )
       }
       this.enter(r, 'plan')
     } else if (stage === 'plan') {
       const parsed = controls.plan.parse(value)
       delete r.repair
-      this.acceptPlan(r, parsed)
+      this.acceptPlan(r, parsed, false)
     } else {
       const parsed = controls.review.parse(value)
       delete r.repair
       this.verdict(r, parsed)
     }
   }
-  acceptPlan(r: Run, plan: Plan) {
+  acceptPlan(r: Run, plan: Plan, isFastPath = false) {
     r.tasks = prepare(r, validatePlan(plan, r.workspace_path), this.cfg.worktrees)
     const risks = [...(r.spec?.risks ?? []), ...plan.blockers, ...plan.risks]
     if (risks.length && this.cfg.approveRisks) return this.gate(r, 'approval', risks.join('\n'))
+    const shouldConfirm = r.confirmPlan ?? this.cfg.confirmPlan
+    if (!isFastPath && shouldConfirm) {
+      return this.gate(r, 'approval', 'Review planned tasks and model assignments before starting workers.')
+    }
     this.enter(r, 'work')
   }
   verdict(r: Run, v: Verdict) {

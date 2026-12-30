@@ -10,10 +10,11 @@ import type { Event } from './store.ts'
 
 const base = 'http://127.0.0.1:' + config().port
 const help = [
-  'pnpm orca start | status | restart | stop | doctor | clear PROVIDER',
-  'pnpm orca run [PROMPT] [--workspace DIR] [--provider NAME] [--permission MODE] [--fast | --no-fast] [--watch]',
+  'pnpm orca start | status | restart | stop | doctor | models | clear PROVIDER',
+  'pnpm orca run [PROMPT] [--workspace DIR] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
   'pnpm orca list | show RUN [--watch] | watch RUN [--afterSeq N] | abort RUN',
-  'pnpm orca gate RUN ANSWER | resume RUN TASK NOTE | handoff RUN TASK NOTE [--provider NAME]',
+  'pnpm orca assign RUN TASK [--provider NAME|auto] [--model ID] [--effort LEVEL]',
+  'pnpm orca gate RUN ANSWER | resume RUN TASK NOTE [--model ID] [--effort LEVEL] | handoff RUN TASK NOTE [--provider NAME] [--model ID] [--effort LEVEL]',
   'pnpm orca diff RUN | preflight RUN | merge RUN | cleanup RUN',
   'Pipe UTF-8 text into run for long prompts. Browser at ' + base,
 ].join('\n')
@@ -73,6 +74,16 @@ async function watch(id: string, after: number) {
       const g = run.gates.at(-1)!
       if (gateId && g.id !== gateId) return false
       console.log(g.kind, g.message)
+      if (g.kind === 'approval' && run.tasks.length) {
+        const preview = (run as any).preview
+        for (const t of run.tasks) {
+          const a = preview?.tasks?.[t.id]
+          const assign = a ? [a.provider, a.model, a.effort && '(' + a.effort + ')', a.reason].filter(Boolean).join(' ') : t.provider ?? 'auto'
+          console.log('  task', t.id, '[' + t.kind + ']', '->', assign, '-', t.goal)
+        }
+        const rev = preview?.stages?.review
+        if (rev) console.log('  review ->', [rev.provider, rev.model, rev.effort && '(' + rev.effort + ')', rev.reason].filter(Boolean).join(' '))
+      }
       if (!process.stdin.isTTY) return true
       const rl = createInterface({ input: process.stdin, output: process.stdout })
       try {
@@ -104,7 +115,9 @@ async function watch(id: string, after: number) {
         const e: Event = JSON.parse(line.slice(6))
         after = e.seq
         const data = e.data as any
-        const label = [e.seq, data.task || data.stage, data.provider, e.type].filter(Boolean).join(' ')
+        const label = [e.seq, data.task || data.stage, data.provider, data.model, data.effort, e.type]
+          .filter(Boolean)
+          .join(' ')
         console.log('[' + label + ']', data.value ?? data.error ?? data.message ?? '')
         if (e.type === 'gate' && (await inspect(data.id))) return
         if (['completed', 'aborted'].includes(e.type) && (await inspect())) return
@@ -128,8 +141,12 @@ async function main() {
       watch: { type: 'boolean' },
       fast: { type: 'boolean' },
       'no-fast': { type: 'boolean' },
+      'confirm-plan': { type: 'boolean' },
+      'no-confirm-plan': { type: 'boolean' },
       help: { type: 'boolean' },
       provider: { type: 'string' },
+      model: { type: 'string' },
+      effort: { type: 'string' },
       permission: { type: 'string' },
       workspace: { type: 'string' },
       afterSeq: { type: 'string' },
@@ -143,6 +160,17 @@ async function main() {
     return print(status)
   }
   if (cmd === 'stop' || cmd === 'restart' || cmd === 'doctor') return print(await api(cmd, {}))
+  if (cmd === 'models') {
+    const out: Record<string, unknown> = {}
+    for (const [p, h] of Object.entries<any>(status.health ?? {})) {
+      out[p] = {
+        defaultModel: status.providers?.[p]?.model ?? '',
+        defaultEffort: status.providers?.[p]?.effort ?? '',
+        models: h.models ?? [],
+      }
+    }
+    return print(out)
+  }
   if (cmd === 'clear') return print(await api('clear', { provider: id }))
   if (cmd === 'list') return print(await api('runs'))
   if (cmd === 'run') {
@@ -155,8 +183,11 @@ async function main() {
       raw_prompt,
       workspace_path: resolve(v.workspace ?? '.'),
       provider: v.provider,
+      model: v.model,
+      effort: v.effort,
       permission: v.permission,
       fastPath: v['no-fast'] ? false : v.fast,
+      confirmPlan: v['no-confirm-plan'] ? false : v['confirm-plan'],
     })
     console.log(r.id)
     if (v.watch) await watch(r.id, 0)
@@ -168,12 +199,35 @@ async function main() {
   if (cmd === 'show') return print(await api(path))
   if (cmd === 'diff' || cmd === 'preflight') return print(await api(path + '/' + cmd))
   if (['abort', 'merge', 'cleanup'].includes(cmd)) return print(await api(path + '/' + cmd, {}))
+  if (cmd === 'assign') {
+    const p = v.provider === 'auto' ? null : v.provider
+    return print(
+      await api(path + '/assign', {
+        tasks: [
+          {
+            id: task,
+            ...(p !== undefined ? { provider: p } : {}),
+            ...(v.model !== undefined ? { model: v.model } : {}),
+            ...(v.effort !== undefined ? { effort: v.effort } : {}),
+          },
+        ],
+      }),
+    )
+  }
   if (cmd === 'gate') {
     const gate = (await api(path)).gates.at(-1)
     return print(await api(path + '/gate', { id: gate?.id, answer: [task, ...words].join(' ') }))
   }
   if (cmd === 'resume' || cmd === 'handoff')
-    return print(await api(path + '/' + cmd, { task, note: words.join(' '), provider: v.provider }))
+    return print(
+      await api(path + '/' + cmd, {
+        task,
+        note: words.join(' '),
+        provider: v.provider,
+        ...(v.model ? { model: v.model } : {}),
+        ...(v.effort ? { effort: v.effort } : {}),
+      }),
+    )
   throw Error(help)
 }
 main().catch((e) => {

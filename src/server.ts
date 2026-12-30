@@ -113,6 +113,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
           controlTimeoutMs: engine.cfg.controlTimeoutMs,
           workerTimeoutMs: engine.cfg.workerTimeoutMs,
           fastPath: engine.cfg.fastPath,
+          confirmPlan: engine.cfg.confirmPlan,
           approveRisks: engine.cfg.approveRisks,
           worktrees: engine.cfg.worktrees,
           crossReview: engine.cfg.crossReview,
@@ -189,7 +190,8 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
       if (!match) return json({ error: 'Unknown route' }, 404)
       const [, id, action] = match,
         r = engine.get(id)
-      if (get && !action) return json(r)
+      const withPreview = () => ({ ...r, preview: engine.preview(r) })
+      if (get && !action) return json(withPreview())
       if (get && action === 'diff')
         return json(
           r.tasks.map((t) => ({
@@ -204,9 +206,17 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
         case 'abort':
           engine.abort(r)
           break
-        case 'gate':
-          engine.answer(r, z.string().parse(data.id), z.string().trim().min(1).parse(data.answer))
+        case 'assign':
+          engine.assign(r, data)
           break
+        case 'gate': {
+          const overrides =
+            data.tasks !== undefined || data.stageOverrides !== undefined
+              ? { tasks: data.tasks, stageOverrides: data.stageOverrides }
+              : undefined
+          engine.answer(r, z.string().parse(data.id), z.string().trim().min(1).parse(data.answer), overrides)
+          break
+        }
         case 'resume':
         case 'handoff':
           engine.manual(
@@ -215,6 +225,8 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
             action,
             z.string().trim().min(1).parse(data.note),
             vendor.optional().parse(data.provider),
+            z.string().trim().optional().parse(data.model),
+            z.string().trim().optional().parse(data.effort),
           )
           break
         case 'merge':
@@ -226,7 +238,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
         default:
           return json({ error: 'Unknown action' }, 404)
       }
-      json(r)
+      json(withPreview())
     } catch (e) {
       const err =
         e instanceof z.ZodError

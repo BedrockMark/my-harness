@@ -5,7 +5,7 @@ import { changes, summary } from './workspace.ts'
 const rules = {
   intake:
     'Define only what, why and boundaries. No implementation steps. Cite verbatim user text or file:path for facts, exclusions and testable acceptance. Ask only blocking questions. Flag risky/destructive work. simple=true only for one safe file, supply its relative singleFile, otherwise "". Keep exploration light.',
-  plan: 'Plan 1-8 incremental tasks as a DAG. depends lists existing ids. Assign disjoint relative owned_paths (file or directory prefixes, [] for read-only). No globs. Record sibling interface contracts, missing prerequisites, blockers and destructive risks. Pick a provider or null for routing. Do not repeat shared instructions.',
+  plan: 'Plan 1-8 incremental tasks as a DAG. depends lists existing ids. Assign disjoint relative owned_paths (file or directory prefixes, [] for read-only). No globs. Pick the most accurate kind (research, large_context, frontend_ui, docs -> Gemini/agy; architecture, refactor, complex_debug -> Claude; implement, bugfix, test_write, script -> Codex/GPT). Leave provider null unless a specific provider is strictly needed so configured specialty routing applies. Record sibling interface contracts, missing prerequisites, blockers and destructive risks. Do not repeat shared instructions.',
   review:
     'Verify against original intent and sourced criteria only. Ignore unsolicited requirements. Run relevant non-mutating checks when possible. Inspect actual changes and verification evidence. Report what was checked and limitations. approve, revise a named task with instructions, handoff a named task to another provider or escalate for a user decision. Use empty task/instructions if irrelevant.',
 }

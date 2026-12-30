@@ -10,17 +10,40 @@ export const names = ['agy', 'claude', 'codex'] as const
 export const requiredRoutes = ['intake', 'plan', 'implement', 'review'] as const
 export const vendor = z.enum(names)
 export type Provider = z.infer<typeof vendor>
+export type RouteTarget = { provider: Provider; model?: string; effort?: string }
+const routeEntryPattern = /^(agy|claude|codex)(?::([^@]+?))?(?:@([a-zA-Z0-9_-]+))?$/
+export function parseRouteTarget(entry: string): RouteTarget {
+  const m = routeEntryPattern.exec(entry.trim())
+  if (!m) throw Error('Invalid route target ' + entry)
+  const provider = m[1] as Provider
+  const model = m[2]?.trim() || undefined
+  const effort = m[3]?.trim() || undefined
+  return { provider, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
+}
+export function formatRouteTarget(target: RouteTarget): string {
+  const model = target.model?.trim()
+  const effort = target.effort?.trim()
+  return target.provider + (model ? ':' + model : '') + (effort ? '@' + effort : '')
+}
 const permission = z.enum(['readonly', 'workspace_write', 'full_auto'])
 export type Permission = z.infer<typeof permission>
 const positive = z.int().positive()
+const routeEntry = z
+  .string()
+  .trim()
+  .refine((s) => routeEntryPattern.test(s), 'Invalid route entry (use provider[:model][@effort])')
 const route = z
-  .array(vendor)
+  .array(routeEntry)
   .min(1)
-  .refine((arr) => new Set(arr).size === arr.length, 'Duplicate provider in route')
+  .refine(
+    (arr) => new Set(arr.map((s) => parseRouteTarget(s).provider)).size === arr.length,
+    'Duplicate provider in route',
+  )
 const settings = z.strictObject({
   enabled: z.boolean(),
   command: z.string().trim().min(1),
   model: z.string().trim(),
+  effort: z.string().trim().default(''),
   allowApiKey: z.boolean(),
 })
 export const configSchema = z
@@ -33,6 +56,7 @@ export const configSchema = z
     workerTimeoutMs: positive,
     controlTimeoutMs: positive,
     fastPath: z.boolean(),
+    confirmPlan: z.boolean().default(true),
     approveRisks: z.boolean(),
     crossReview: z.boolean(),
     worktrees: z.boolean(),
@@ -61,11 +85,48 @@ export function saveConfig(input: unknown, file = configPath): Config {
 }
 
 const text = z.string().trim().min(1)
+export const stageOverride = z.strictObject({
+  provider: vendor.optional(),
+  model: z.string().trim().optional(),
+  effort: z.string().trim().optional(),
+})
+export type StageOverride = z.infer<typeof stageOverride>
+export const stageOverridesSchema = z.strictObject({
+  intake: stageOverride.optional(),
+  plan: stageOverride.optional(),
+  review: stageOverride.optional(),
+})
+export const taskAssignment = z.strictObject({
+  id: text,
+  provider: vendor.nullable().optional(),
+  model: z.string().trim().optional(),
+  effort: z.string().trim().optional(),
+})
+export const stageAssignment = z.strictObject({
+  provider: vendor.nullable().optional(),
+  model: z.string().trim().optional(),
+  effort: z.string().trim().optional(),
+})
+export const assignmentInput = z.strictObject({
+  tasks: z.array(taskAssignment).optional(),
+  stageOverrides: z
+    .strictObject({
+      intake: stageAssignment.optional(),
+      plan: stageAssignment.optional(),
+      review: stageAssignment.optional(),
+    })
+    .optional(),
+})
+export type AssignmentInput = z.infer<typeof assignmentInput>
 export const submission = z.strictObject({
   raw_prompt: text,
   workspace_path: text,
   fastPath: z.boolean().optional(),
+  confirmPlan: z.boolean().optional(),
   provider: vendor.optional(),
+  model: z.string().trim().optional(),
+  effort: z.string().trim().optional(),
+  stageOverrides: stageOverridesSchema.optional(),
   permission: permission.optional(),
 })
 export type Submission = z.infer<typeof submission>
@@ -83,6 +144,8 @@ export const intake = z.strictObject({
 export const kinds = [
   'research',
   'large_context',
+  'frontend_ui',
+  'docs',
   'architecture',
   'refactor',
   'complex_debug',
@@ -127,7 +190,29 @@ export type Quota = {
   weekly?: QuotaWindow
   updated: number
 }
-export type DoctorResult = string | { detail: string; quota?: Quota }
+export type ModelOption = {
+  id: string
+  label: string
+  description?: string
+  efforts?: string[]
+  defaultEffort?: string
+  effortModels?: Record<string, string>
+  isDefault?: boolean
+}
+export type ResolvedAssignment = {
+  provider: Provider
+  model: string
+  effort: string
+  reason: string
+  available: boolean
+  cooling: boolean
+  cooldown_until?: number
+}
+export type RunPreview = {
+  stages: Record<Control, ResolvedAssignment>
+  tasks: Record<string, ResolvedAssignment>
+}
+export type DoctorResult = string | { detail: string; quota?: Quota; models?: ModelOption[] }
 export type Health = {
   available: boolean
   detail: string
@@ -135,12 +220,15 @@ export type Health = {
   strikes: number
   cooldown_until: number
   quota?: Quota
+  models?: ModelOption[]
 }
 export type Attempt = {
   id: string
   stage: Stage
   task?: string
   provider: Provider
+  model?: string
+  effort?: string
   session?: string
   resume?: string
   start: number
@@ -154,13 +242,16 @@ export type Task = Node & {
   status: 'pending' | 'running' | 'done' | 'cooldown' | 'aborted'
   handoffs: number
   cwd: string
+  model?: string
+  effort?: string
+  assignedBy?: 'user' | 'planner' | 'route'
   branch?: string
   base?: string
   head?: string
   cleaned?: boolean
   result?: Change & { summary: string }
   baseline?: Record<string, string>
-  next?: { mode: 'resume' | 'handoff' | 'retry'; note: string; provider?: Provider }
+  next?: { mode: 'resume' | 'handoff' | 'retry'; note: string; provider?: Provider; model?: string; effort?: string }
 }
 export type Gate = {
   id: string
@@ -194,6 +285,8 @@ export type Run = Submission & {
 export type Stream = { type: 'session' | 'text' | 'tool'; value: string }
 export type Request = {
   provider: Provider
+  model?: string
+  effort?: string
   cwd: string
   stage: Stage
   task?: string

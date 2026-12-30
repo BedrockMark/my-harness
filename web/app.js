@@ -27,6 +27,119 @@ const dot = (s) => '<i class="' + html(s) + '"></i>'
 const pill = (s, label = s) => '<span class="pill ' + html(s) + '">' + dot(s) + html(label) + '</span>'
 const providerBadge = (p) =>
   '<span class="provider-badge ' + html(p || 'auto') + '">' + html(p || 'auto') + '</span>'
+const defaultEfforts = ['low', 'medium', 'high', 'xhigh', 'max']
+const routeEntryRe = /^(agy|claude|codex)(?::([^@]+?))?(?:@([a-zA-Z0-9_-]+))?$/
+function parseRouteEntry(entry) {
+  const m = routeEntryRe.exec(String(entry ?? '').trim())
+  if (!m) return { provider: String(entry ?? '').trim(), model: '', effort: '' }
+  return { provider: m[1], model: (m[2] || '').trim(), effort: (m[3] || '').trim() }
+}
+function formatRouteEntry({ provider, model, effort }) {
+  const m = String(model ?? '').trim()
+  const e = String(effort ?? '').trim()
+  return provider + (m ? ':' + m : '') + (e ? '@' + e : '')
+}
+function providerModels(p) {
+  return Array.isArray(status?.health?.[p]?.models) ? status.health[p].models : []
+}
+function findModelOption(p, modelId) {
+  const m = String(modelId ?? '').trim()
+  if (!m) return null
+  return (
+    providerModels(p).find(
+      (opt) => opt.id === m || (opt.effortModels && Object.values(opt.effortModels).includes(m)),
+    ) ?? null
+  )
+}
+function modelDisplayName(p, modelId) {
+  const m = String(modelId ?? '').trim()
+  if (!m) return ''
+  const opt = findModelOption(p, m)
+  return opt ? opt.label : m
+}
+function effortsForModel(p, modelId) {
+  const effective = String(modelId ?? '').trim()
+  if (!effective) return defaultEfforts
+  const opt = findModelOption(p, effective)
+  if (opt) {
+    if (Array.isArray(opt.efforts)) return opt.efforts
+    return p === 'agy' ? [] : defaultEfforts
+  }
+  return defaultEfforts
+}
+function modelOptionsHtml(p, currentModel, defaultLabel = 'CLI default') {
+  const m = String(currentModel ?? '').trim()
+  const catalog = providerModels(p)
+  const opts = ['<option value="">' + html(defaultLabel) + '</option>']
+  let matched = !m
+  for (const item of catalog) {
+    const selected = item.id === m
+    if (selected) matched = true
+    opts.push(
+      '<option value="' +
+        html(item.id) +
+        '"' +
+        (selected ? ' selected' : '') +
+        '>' +
+        html(item.label + (item.isDefault ? ' ★' : '')) +
+        '</option>',
+    )
+  }
+  if (m && !matched) {
+    opts.push('<option value="' + html(m) + '" selected>' + html(m) + ' (custom)</option>')
+  }
+  opts.push('<option value="__custom__">Custom model ID…</option>')
+  return opts.join('')
+}
+function effortOptionsHtml(p, modelId, currentEffort, defaultLabel = 'Default') {
+  const e = String(currentEffort ?? '').trim()
+  const list = effortsForModel(p, modelId)
+  const opts = ['<option value="">' + html(defaultLabel) + '</option>']
+  let matched = !e
+  for (const lvl of list) {
+    const selected = lvl === e
+    if (selected) matched = true
+    opts.push('<option value="' + html(lvl) + '"' + (selected ? ' selected' : '') + '>' + html(lvl) + '</option>')
+  }
+  if (e && !matched) {
+    opts.push('<option value="' + html(e) + '" selected>' + html(e) + '</option>')
+  }
+  return { html: opts.join(''), disabled: !list.length && !e }
+}
+function modelBadges(provider, model, effort) {
+  const label = modelDisplayName(provider, model)
+  return (
+    providerBadge(provider) +
+    (label
+      ? '<span class="model-pill" title="' + html(model) + '">' + html(label) + '</span>'
+      : '') +
+    (effort ? '<span class="effort-pill">' + html(effort) + '</span>' : '')
+  )
+}
+function reasonLabel(reason) {
+  if (!reason) return ''
+  if (reason === 'user') return 'User override'
+  if (reason === 'run') return 'Run preference'
+  if (reason === 'planner') return 'Planner choice'
+  if (reason === 'cross_review') return 'Cross-review'
+  if (reason === 'resume') return 'Resumed'
+  if (reason === 'handoff') return 'Handoff'
+  if (reason.startsWith('route:')) return 'Route · ' + reason.slice(6)
+  return reason
+}
+function formatResolvedSummary(provider, model, effort) {
+  const m = modelDisplayName(provider, model)
+  return [provider, m, effort ? '(' + effort + ')' : ''].filter(Boolean).join(' · ')
+}
+function resolveStageDefault(stage) {
+  const entries = status?.routes?.[stage] ?? []
+  const parsed = entries.length ? parseRouteEntry(entries[0]) : { provider: '', model: '', effort: '' }
+  if (!parsed.provider) return null
+  const def = status?.providers?.[parsed.provider] ?? { model: '', effort: '' }
+  const model = parsed.model || def.model || ''
+  const effort = parsed.effort || (parsed.model && parsed.model !== def.model ? '' : def.effort) || ''
+  return { provider: parsed.provider, model, effort }
+}
 const button = (action, title, task = '', cls = '') =>
   '<button type="button" data-action="' +
   action +
@@ -296,7 +409,15 @@ function health() {
         '<span class="provider-name">' +
         html(p) +
         '</span>' +
-        (cfg?.model ? '<span class="provider-model">' + html(cfg.model) + '</span>' : '') +
+        (cfg?.model
+          ? '<span class="provider-model" title="' +
+            html(cfg.model) +
+            '">' +
+            html(modelDisplayName(p, cfg.model) + (cfg.effort ? ' · ' + cfg.effort : '')) +
+            '</span>'
+          : cfg?.effort
+            ? '<span class="provider-model">' + html(cfg.effort) + '</span>'
+            : '') +
         (cfg?.allowApiKey ? '<span class="provider-api" title="API key fallback enabled">API</span>' : '') +
         (hasQuota
           ? '<div class="provider-quotas">' +
@@ -449,7 +570,7 @@ function renderHistory(r) {
           return (
             '<div class="attempt-row"><div class="attempt-head">' +
             pill(a.status) +
-            providerBadge(a.provider) +
+            modelBadges(a.provider, a.model, a.effort) +
             '<span class="task-id">' +
             html(a.task ? a.stage + ' / ' + a.task : a.stage) +
             '</span>' +
@@ -524,10 +645,19 @@ function render(r) {
               ? 'stage-cell passed'
               : 'stage-cell'
         const note = isSkipped ? 'Skipped' : isPassed || (isCurrent && r.status === 'completed') ? '✓' : isCurrent ? r.status : ''
+        const lastStageAttempt = s !== 'work' ? r.attempts.findLast((a) => !a.task && a.stage === s) : null
+        const stagePrev = s !== 'work' ? r.preview?.stages?.[s] : null
+        const stageTitle = lastStageAttempt
+          ? formatResolvedSummary(lastStageAttempt.provider, lastStageAttempt.model, lastStageAttempt.effort)
+          : stagePrev
+            ? formatResolvedSummary(stagePrev.provider, stagePrev.model, stagePrev.effort)
+            : ''
         return (
           '<div class="' +
           cls +
-          '"><span>' +
+          '"' +
+          (stageTitle ? ' title="' + html(stageTitle) + '"' : '') +
+          '><span>' +
           s[0].toUpperCase() +
           s.slice(1) +
           '</span>' +
@@ -545,8 +675,131 @@ function render(r) {
     if (!gate) {
       $('gate').replaceChildren()
     } else {
-      const title = gateTitles[gate.kind] || gate.kind.replace('_', ' ')
+      const isPlanGate = gate.kind === 'approval' && r.tasks.length > 0
+      const isRoutinePlanConfirm =
+        gate.kind === 'approval' && gate.message === 'Review planned tasks and model assignments before starting workers.'
+      const title = isRoutinePlanConfirm
+        ? 'Plan & model confirmation'
+        : gateTitles[gate.kind] || gate.kind.replace('_', ' ')
       const isTextGate = gate.kind === 'clarification' || gate.kind === 'escalation'
+      const providersList = Object.keys(status?.health ?? { agy: 1, claude: 1, codex: 1 })
+      const renderAssignRow = ({ kind, id, badge, goal, taskKind, paths, resolved, currentProvider, currentModel, currentEffort }) => {
+        const effProvider = currentProvider || resolved.provider
+        const defCfg = status?.providers?.[effProvider] ?? { model: '', effort: '' }
+        const defModelLabel =
+          !currentProvider && resolved.model
+            ? 'Auto (' + modelDisplayName(effProvider, resolved.model) + ')'
+            : defCfg.model
+              ? 'Default (' + modelDisplayName(effProvider, defCfg.model) + ')'
+              : 'CLI default'
+        const effModel = currentModel || (!currentProvider ? resolved.model : defCfg.model) || ''
+        const defEffortLabel =
+          !currentProvider && !currentModel && resolved.effort
+            ? 'Auto (' + resolved.effort + ')'
+            : !currentModel && defCfg.effort
+              ? 'Default (' + defCfg.effort + ')'
+              : 'Model default'
+        const effOpts = effortOptionsHtml(effProvider, effModel, currentEffort, defEffortLabel)
+        return (
+          '<div class="plan-assign-row' +
+          (kind === 'stage' ? ' is-review' : '') +
+          '" data-assign-kind="' +
+          html(kind) +
+          '" data-assign-id="' +
+          html(id) +
+          '" data-resolved-provider="' +
+          html(resolved.provider) +
+          '" data-resolved-model="' +
+          html(resolved.model) +
+          '" data-resolved-effort="' +
+          html(resolved.effort) +
+          '"><div class="plan-assign-head"><span class="task-id">' +
+          html(badge) +
+          '</span><span class="plan-assign-goal">' +
+          html(goal) +
+          '</span>' +
+          (taskKind ? '<span class="pill mono">' + html(taskKind) + '</span>' : '') +
+          (resolved.reason ? '<span class="reason-pill">' + html(reasonLabel(resolved.reason)) + '</span>' : '') +
+          '</div><div class="plan-assign-controls"><label>Provider<select data-assign-field="provider">' +
+          '<option value="">Auto (' +
+          html(resolved.provider) +
+          ')</option>' +
+          providersList
+            .map(
+              (p) =>
+                '<option value="' +
+                html(p) +
+                '"' +
+                (currentProvider === p ? ' selected' : '') +
+                '>' +
+                html(p) +
+                '</option>',
+            )
+            .join('') +
+          '</select></label><label>Model<select data-assign-field="model">' +
+          modelOptionsHtml(effProvider, currentModel, defModelLabel) +
+          '</select><input type="text" class="mono-input custom-model-input" data-assign-field="model-custom" spellcheck="false" placeholder="Custom model ID" hidden /></label>' +
+          '<label>Effort<select data-assign-field="effort"' +
+          (effOpts.disabled ? ' disabled' : '') +
+          '>' +
+          effOpts.html +
+          '</select></label></div>' +
+          (paths?.length
+            ? '<div class="plan-assign-paths">' +
+              paths.map((p) => '<span class="path-chip">' + html(p) + '</span>').join('') +
+              '</div>'
+            : '') +
+          '</div>'
+        )
+      }
+
+      let planEditorHtml = ''
+      if (isPlanGate) {
+        const taskRows = r.tasks
+          .map((t) => {
+            const resolved = r.preview?.tasks?.[t.id] ?? {
+              provider: t.provider || 'codex',
+              model: t.model || '',
+              effort: t.effort || '',
+              reason: '',
+            }
+            const userPinned = t.assignedBy === 'user'
+            return renderAssignRow({
+              kind: 'task',
+              id: t.id,
+              badge: t.id,
+              goal: t.goal,
+              taskKind: t.kind,
+              paths: t.owned_paths,
+              resolved,
+              currentProvider: userPinned ? t.provider || '' : '',
+              currentModel: userPinned ? t.model || '' : '',
+              currentEffort: userPinned ? t.effort || '' : '',
+            })
+          })
+          .join('')
+        const revResolved = r.preview?.stages?.review ?? {
+          provider: 'claude',
+          model: '',
+          effort: '',
+          reason: 'cross_review',
+        }
+        const revOv = r.stageOverrides?.review
+        const reviewRow = renderAssignRow({
+          kind: 'stage',
+          id: 'review',
+          badge: 'Review',
+          goal: 'Stage 4 verification & verdict',
+          taskKind: '',
+          paths: [],
+          resolved: revResolved,
+          currentProvider: revOv?.provider || '',
+          currentModel: revOv?.model || '',
+          currentEffort: revOv?.effort || '',
+        })
+        planEditorHtml = '<div id="plan-assignments" class="plan-assign-list">' + taskRows + reviewRow + '</div>'
+      }
+
       $('gate').innerHTML =
         '<div class="gate-head"><span class="gate-title">' +
         html(title) +
@@ -556,6 +809,7 @@ function render(r) {
         '</small></div><div class="gate-msg">' +
         html(gate.message) +
         '</div>' +
+        planEditorHtml +
         (isTextGate
           ? '<form id="gate-form"><textarea id="gate-answer" name="note" rows="3" required placeholder="Type your response here… (Ctrl + Enter to submit)"></textarea><div class="actions">' +
             '<button type="submit" id="gate-send" class="primary">Submit response</button>' +
@@ -566,7 +820,9 @@ function render(r) {
               ? button('preflight', 'Check conflicts') +
                 button('merge', 'Merge into workspace', '', 'primary') +
                 button('skip', 'Keep branches separate')
-              : button('approve', 'Approve & continue', '', 'primary')) +
+              : isPlanGate
+                ? button('approve-plan', 'Approve & start workers', '', 'primary')
+                : button('approve', 'Approve & continue', '', 'primary')) +
             button('reject', 'Reject & abort', '', 'danger') +
             '</div><div id="gate-preflight" class="gate-preflight"></div>')
     }
@@ -606,7 +862,12 @@ function render(r) {
   const renderTaskCard = (t) => {
     const taskAttempts = r.attempts.filter((a) => a.task === t.id)
     const a = taskAttempts.at(-1)
+    const prev = r.preview?.tasks?.[t.id]
     const elapsed = a ? duration((a.end ?? Date.now()) - a.start) : ''
+    const displayProvider = a?.provider || prev?.provider || t.provider || 'auto'
+    const displayModel = a ? a.model || '' : prev?.model || t.model || ''
+    const displayEffort = a ? a.effort || '' : prev?.effort || t.effort || ''
+    const editable = !done && ['pending', 'cooldown'].includes(t.status)
     return (
       '<div class="task-card ' +
       html(t.status) +
@@ -617,10 +878,11 @@ function render(r) {
       '</h3></div>' +
       pill(t.status) +
       '</div><div class="meta">' +
-      providerBadge(a?.provider || t.provider || 'auto') +
+      modelBadges(displayProvider, displayModel, displayEffort) +
       '<span class="pill mono">' +
       html(t.kind) +
       '</span>' +
+      (!a && prev?.reason ? '<span class="reason-pill">' + html(reasonLabel(prev.reason)) + '</span>' : '') +
       (taskAttempts.length ? '<small>' + taskAttempts.length + ' attempt' + (taskAttempts.length > 1 ? 's' : '') + (elapsed ? ' · ' + elapsed : '') + '</small>' : '') +
       (t.handoffs ? '<span class="pill cooldown">' + t.handoffs + ' handoff' + (t.handoffs > 1 ? 's' : '') + '</span>' : '') +
       (t.branch ? '<span class="pill mono" title="Worktree branch">' + html(t.branch) + '</span>' : '') +
@@ -638,10 +900,13 @@ function render(r) {
       '</div>' +
       (t.contract ? '<div class="contract-note">' + html(t.contract) + '</div>' : '') +
       (t.result ? details('Worker summary', t.result.summary) : '') +
-      (a && !t.cleaned && !r.merged && idle
+      (editable || (a && !t.cleaned && !r.merged && idle)
         ? '<div class="actions">' +
-          (a.session || a.resume ? button('resume', 'Follow up (resume)', t.id) : '') +
-          button('handoff', 'Hand off to another provider', t.id) +
+          (editable ? button('assign-task', 'Change model', t.id) : '') +
+          (a && !t.cleaned && !r.merged && idle && (a.session || a.resume)
+            ? button('resume', 'Follow up (resume)', t.id)
+            : '') +
+          (a && !t.cleaned && !r.merged && idle ? button('handoff', 'Hand off to another provider', t.id) : '') +
           '</div>'
         : '') +
       '</div>'
@@ -729,7 +994,15 @@ function appendEvent(event) {
       box.className = 'log-item log-text'
       const head = document.createElement('div')
       head.className = 'log-head'
-      head.textContent = [clock(event.time), d.task || d.stage, d.provider].filter(Boolean).join(' · ')
+      head.textContent = [
+        clock(event.time),
+        d.task || d.stage,
+        d.provider,
+        d.model ? modelDisplayName(d.provider, d.model) : '',
+        d.effort || '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
       const body = document.createElement('div')
       body.className = 'log-body'
       body.textContent = chunk
@@ -768,7 +1041,15 @@ function appendEvent(event) {
     tag.textContent = event.type
     const meta = document.createElement('span')
     meta.className = 'log-meta'
-    meta.textContent = [clock(event.time), d.task || d.stage, d.provider].filter(Boolean).join(' · ')
+    meta.textContent = [
+      clock(event.time),
+      d.task || d.stage,
+      d.provider,
+      d.model ? modelDisplayName(d.provider, d.model) : '',
+      d.effort || '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
     const msg = document.createElement('span')
     msg.textContent = String(d.error || d.message || d.value || (d.wake ? 'wake at ' + clock(d.wake) : '') || '')
     row.append(tag, meta, msg)
@@ -895,6 +1176,104 @@ function dialog(title, fields, confirm, fn, hideConfirm = false) {
   $('dialog').showModal()
 }
 
+function wireModelEffortControls(container, getProvider, defaultLabels = {}) {
+  const modelSel = container.querySelector('[data-me-model]')
+  const customInp = container.querySelector('[data-me-custom]')
+  const effortSel = container.querySelector('[data-me-effort]')
+  if (!modelSel || !effortSel) return () => {}
+
+  const syncEffort = (keepEffort = true) => {
+    const p = getProvider()
+    if (!p) {
+      effortSel.innerHTML = '<option value="">' + html(defaultLabels.effort?.('') || 'Default') + '</option>'
+      effortSel.disabled = true
+      return
+    }
+    const rawModel = modelSel.value === '__custom__' ? customInp?.value.trim() || '' : modelSel.value
+    const defCfg = status?.providers?.[p] ?? { model: '', effort: '' }
+    const effModel = rawModel || defCfg.model || ''
+    const curEffort = keepEffort ? effortSel.value : ''
+    const label = defaultLabels.effort ? defaultLabels.effort(p, rawModel) : 'Default'
+    const res = effortOptionsHtml(p, effModel, curEffort, label)
+    effortSel.innerHTML = res.html
+    effortSel.disabled = res.disabled
+  }
+
+  const syncProvider = (initModel = '', initEffort = '') => {
+    const p = getProvider()
+    if (!p) {
+      modelSel.innerHTML = '<option value="">' + html(defaultLabels.model?.('') || 'Default') + '</option>'
+      modelSel.disabled = true
+      if (customInp) {
+        customInp.hidden = true
+        customInp.value = ''
+      }
+      syncEffort(false)
+      return
+    }
+    modelSel.disabled = false
+    const label = defaultLabels.model ? defaultLabels.model(p) : 'CLI default'
+    modelSel.innerHTML = modelOptionsHtml(p, initModel, label)
+    if (customInp) {
+      customInp.hidden = true
+      customInp.value = ''
+    }
+    const defCfg = status?.providers?.[p] ?? { model: '', effort: '' }
+    const effModel = initModel || defCfg.model || ''
+    const effLabel = defaultLabels.effort ? defaultLabels.effort(p, initModel) : 'Default'
+    const res = effortOptionsHtml(p, effModel, initEffort, effLabel)
+    effortSel.innerHTML = res.html
+    effortSel.disabled = res.disabled
+  }
+
+  modelSel.addEventListener('change', () => {
+    const isCustom = modelSel.value === '__custom__'
+    if (customInp) {
+      customInp.hidden = !isCustom
+      if (isCustom) customInp.focus()
+      else customInp.value = ''
+    }
+    syncEffort(true)
+  })
+  if (customInp) {
+    customInp.addEventListener('input', () => syncEffort(true))
+  }
+  return { syncProvider, syncEffort }
+}
+
+function readModelValue(modelSel, customInp) {
+  if (!modelSel) return ''
+  return modelSel.value === '__custom__' ? customInp?.value.trim() || '' : modelSel.value.trim()
+}
+
+function syncRunModelControls(initModel, initEffort) {
+  const p = $('provider-select').value
+  const row = $('run-model-row')
+  if (!p) {
+    row.hidden = true
+    $('run-model').innerHTML = ''
+    $('run-model-custom').hidden = true
+    $('run-model-custom').value = ''
+    $('run-effort').innerHTML = ''
+    updateFlowHints()
+    return
+  }
+  row.hidden = false
+  const defCfg = status?.providers?.[p] ?? { model: '', effort: '' }
+  const curModel = initModel !== undefined ? initModel : readModelValue($('run-model'), $('run-model-custom'))
+  const curEffort = initEffort !== undefined ? initEffort : $('run-effort').value
+  const defModelLabel = defCfg.model ? 'Default (' + modelDisplayName(p, defCfg.model) + ')' : 'CLI default'
+  $('run-model').innerHTML = modelOptionsHtml(p, curModel, defModelLabel)
+  $('run-model-custom').hidden = true
+  $('run-model-custom').value = ''
+  const effModel = curModel || defCfg.model || ''
+  const defEffLabel = !curModel && defCfg.effort ? 'Default (' + defCfg.effort + ')' : 'Model default'
+  const effRes = effortOptionsHtml(p, effModel, curEffort, defEffLabel)
+  $('run-effort').innerHTML = effRes.html
+  $('run-effort').disabled = effRes.disabled
+  updateFlowHints()
+}
+
 function syncCreateControls() {
   if (!status) return
   const perm = $('permission')
@@ -904,7 +1283,8 @@ function syncCreateControls() {
     if (perm.value === 'full_auto') perm.value = status.permission || 'workspace_write'
     fullOpt.remove()
   }
-  updateFlowHints()
+  if ($('provider-select').value) syncRunModelControls()
+  else updateFlowHints()
 }
 
 function updateConfigDirtyState() {
@@ -1001,6 +1381,8 @@ function renderConfigProviders() {
   $('cfg-providers').innerHTML = list
     .map((p) => {
       const cfg = configDraft.providers[p]
+      const catalog = providerModels(p)
+      const effOpts = effortOptionsHtml(p, cfg.model, cfg.effort, 'CLI default')
       return (
         '<div class="provider-cfg-card' +
         (cfg.enabled ? '' : ' is-disabled') +
@@ -1010,15 +1392,21 @@ function renderConfigProviders() {
         (cfg.enabled ? ' checked' : '') +
         ' />' +
         providerBadge(p) +
-        '</label><span class="provider-cfg-status" data-cfg-pstatus="' +
+        '<span class="provider-cfg-catalog">' +
+        (catalog.length ? catalog.length + ' CLI models' : 'Click Refresh CLI models') +
+        '</span></label><span class="provider-cfg-status" data-cfg-pstatus="' +
         html(p) +
         '">' +
         providerConfigStatusHtml(p, cfg.enabled) +
         '</span></div><div class="provider-cfg-fields"><label>CLI command<input type="text" class="mono-input" spellcheck="false" required data-cfg-pfield="command" value="' +
         html(cfg.command) +
-        '" /></label><label>Model override<input type="text" class="mono-input" spellcheck="false" placeholder="CLI default" data-cfg-pfield="model" value="' +
-        html(cfg.model) +
-        '" /></label><label class="inline-check provider-api-check"><input type="checkbox" data-cfg-pfield="allowApiKey"' +
+        '" /></label><label>Default model<select data-cfg-pmodel="1">' +
+        modelOptionsHtml(p, cfg.model, 'CLI default') +
+        '</select><input type="text" class="mono-input custom-model-input" spellcheck="false" placeholder="Custom model ID" data-cfg-pmodel-custom="1" hidden /></label><label>Reasoning effort<select data-cfg-peffort="1"' +
+        (effOpts.disabled ? ' disabled' : '') +
+        '>' +
+        effOpts.html +
+        '</select></label><label class="inline-check provider-api-check"><input type="checkbox" data-cfg-pfield="allowApiKey"' +
         (cfg.allowApiKey ? ' checked' : '') +
         ' /><span>Allow API key fallback</span></label></div></div>'
       )
@@ -1037,8 +1425,10 @@ function renderConfigRoutes() {
   $('cfg-routes').innerHTML = orderedKeys
     .map((key) => {
       const list = configDraft.routes[key] || []
+      const parsedList = list.map(parseRouteEntry)
       const isCore = coreRoutes.includes(key)
-      const missing = allProviders.filter((p) => !list.includes(p))
+      const usedProviders = new Set(parsedList.map((x) => x.provider))
+      const missing = allProviders.filter((p) => !usedProviders.has(p))
       return (
         '<div class="route-editor-row" data-route-key="' +
         html(key) +
@@ -1047,9 +1437,13 @@ function renderConfigRoutes() {
         '</code><span class="route-kind-tag">' +
         (isCore ? 'Core' : 'Override') +
         '</span></div><div class="route-chain">' +
-        list
-          .map(
-            (p, idx) =>
+        parsedList
+          .map((item, idx) => {
+            const p = item.provider
+            const sub = [item.model ? modelDisplayName(p, item.model) : '', item.effort || '']
+              .filter(Boolean)
+              .join(' · ')
+            return (
               '<span class="route-chip ' +
               html(p) +
               '">' +
@@ -1059,16 +1453,22 @@ function renderConfigRoutes() {
               (idx === 0 ? ' disabled' : '') +
               '>←</button><span class="route-chip-name">' +
               html(p) +
-              '</span><button type="button" class="route-icon-btn" data-route-move="1" data-route-idx="' +
+              '</span>' +
+              (sub ? '<span class="route-chip-sub" title="Route-specific model/effort override">' + html(sub) + '</span>' : '') +
+              '<button type="button" class="route-icon-btn" data-route-edit="' +
+              idx +
+              '" title="Set route model &amp; effort override">⚙</button>' +
+              '<button type="button" class="route-icon-btn" data-route-move="1" data-route-idx="' +
               idx +
               '" title="Move later"' +
-              (idx === list.length - 1 ? ' disabled' : '') +
+              (idx === parsedList.length - 1 ? ' disabled' : '') +
               '>→</button><button type="button" class="route-icon-btn route-rm-btn" data-route-remove="' +
               idx +
               '" title="Remove from route"' +
-              (list.length <= 1 ? ' disabled' : '') +
-              '>×</button></span>',
-          )
+              (parsedList.length <= 1 ? ' disabled' : '') +
+              '>×</button></span>'
+            )
+          })
           .join('<span class="route-arrow" aria-hidden="true">→</span>') +
         (missing.length
           ? '<span class="route-add-group">' +
@@ -1105,7 +1505,7 @@ function renderConfigView() {
   for (const key of ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs']) {
     $('cfg-' + key).value = String(configDraft[key])
   }
-  for (const key of ['fastPath', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']) {
+  for (const key of ['fastPath', 'confirmPlan', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']) {
     $('cfg-' + key).checked = !!configDraft[key]
   }
   syncConfigPermissionField()
@@ -1171,6 +1571,52 @@ async function saveConfigForm() {
   )
 }
 
+function collectPlanOverrides() {
+  const container = $('plan-assignments')
+  if (!container || !run) return {}
+  const tasks = []
+  const stageOverrides = {}
+  for (const row of container.querySelectorAll('[data-assign-kind]')) {
+    const kind = row.dataset.assignKind
+    const id = row.dataset.assignId
+    const resolvedProvider = row.dataset.resolvedProvider || ''
+    const pSel = row.querySelector('[data-assign-field="provider"]')
+    const mSel = row.querySelector('[data-assign-field="model"]')
+    const cInp = row.querySelector('[data-assign-field="model-custom"]')
+    const eSel = row.querySelector('[data-assign-field="effort"]')
+    const provider = pSel?.value || ''
+    const model = readModelValue(mSel, cInp)
+    const effort = eSel?.value || ''
+    if (kind === 'task') {
+      const existing = run.tasks.find((t) => t.id === id)
+      if (!provider && !model && !effort) {
+        if (existing?.assignedBy === 'user') tasks.push({ id, provider: null })
+      } else {
+        tasks.push({
+          id,
+          provider: provider || resolvedProvider,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+        })
+      }
+    } else if (kind === 'stage' && id === 'review') {
+      if (!provider && !model && !effort) {
+        if (run.stageOverrides?.review) stageOverrides.review = { provider: null }
+      } else {
+        stageOverrides.review = {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+        }
+      }
+    }
+  }
+  return {
+    ...(tasks.length ? { tasks } : {}),
+    ...(Object.keys(stageOverrides).length ? { stageOverrides } : {}),
+  }
+}
+
 async function act(action, task) {
   if (action === 'clear') {
     await api('/clear', { provider: task })
@@ -1183,6 +1629,7 @@ async function act(action, task) {
     select()
     $('workspace').value = prev.workspace_path
     $('provider-select').value = prev.provider || ''
+    syncRunModelControls(prev.model || '', prev.effort || '')
     $('permission').value = prev.permission
     $('fast').checked = prev.fastPath ?? status?.fastPath ?? true
     notice('Pre-filled workspace & run settings', 'ok')
@@ -1190,6 +1637,82 @@ async function act(action, task) {
   }
   const url = path(),
     gate = run.gates.at(-1)
+  if (action === 'approve-plan') {
+    const overrides = collectPlanOverrides()
+    await api(url + '/gate', { id: gate.id, answer: 'approve', ...overrides })
+    notice('Plan approved — starting workers', 'ok')
+    return refresh()
+  }
+  if (action === 'assign-task') {
+    const t = run.tasks.find((x) => x.id === task)
+    if (!t) return
+    const resolved = run.preview?.tasks?.[t.id] ?? { provider: t.provider || 'codex', model: '', effort: '' }
+    const userPinned = t.assignedBy === 'user'
+    const providersList = Object.keys(status?.health ?? { agy: 1, claude: 1, codex: 1 })
+    dialog(
+      'Model assignment · ' + t.id,
+      '<p>' +
+        html(t.goal) +
+        '</p><label>Provider<select name="provider" data-me-provider="1"><option value="">Auto (' +
+        html(resolved.provider) +
+        ')</option>' +
+        providersList
+          .map(
+            (p) =>
+              '<option value="' +
+              html(p) +
+              '"' +
+              (userPinned && t.provider === p ? ' selected' : '') +
+              '>' +
+              html(p) +
+              '</option>',
+          )
+          .join('') +
+        '</select></label><div class="dialog-grid"><label>Model<select name="model" data-me-model="1"></select>' +
+        '<input type="text" name="model_custom" class="mono-input custom-model-input" data-me-custom="1" spellcheck="false" placeholder="Custom model ID" hidden /></label>' +
+        '<label>Reasoning effort<select name="effort" data-me-effort="1"></select></label></div>',
+      'Apply assignment',
+      async (data) => {
+        const chosenProvider = data.provider || ''
+        const chosenModel = (data.model === '__custom__' ? data.model_custom : data.model || '').trim()
+        const chosenEffort = (data.effort || '').trim()
+        const item =
+          !chosenProvider && !chosenModel && !chosenEffort
+            ? { id: t.id, provider: null }
+            : {
+                id: t.id,
+                provider: chosenProvider || resolved.provider,
+                ...(chosenModel ? { model: chosenModel } : {}),
+                ...(chosenEffort ? { effort: chosenEffort } : {}),
+              }
+        await api(url + '/assign', { tasks: [item] })
+        notice('Updated model for ' + t.id, 'ok')
+      },
+    )
+    const fields = $('fields')
+    const pSel = fields.querySelector('[data-me-provider]')
+    const ctrl = wireModelEffortControls(fields, () => pSel.value || resolved.provider, {
+      model: (p) => {
+        const def = status?.providers?.[p]
+        return !pSel.value && resolved.model
+          ? 'Auto (' + modelDisplayName(p, resolved.model) + ')'
+          : def?.model
+            ? 'Default (' + modelDisplayName(p, def.model) + ')'
+            : 'CLI default'
+      },
+      effort: (p, m) => {
+        const def = status?.providers?.[p]
+        return !pSel.value && !m && resolved.effort
+          ? 'Auto (' + resolved.effort + ')'
+          : !m && def?.effort
+            ? 'Default (' + def.effort + ')'
+            : 'Model default'
+      },
+    })
+    ctrl.syncProvider(userPinned ? t.model || '' : '', userPinned ? t.effort || '' : '')
+    pSel.addEventListener('change', () => ctrl.syncProvider('', ''))
+    return
+  }
   if (action === 'preflight') {
     try {
       const res = await api(url + '/preflight')
@@ -1209,21 +1732,55 @@ async function act(action, task) {
   }
   if (['resume', 'handoff'].includes(action)) {
     const title = action === 'resume' ? 'Follow up in the same session' : 'Hand off to another provider'
-    const prev = run.attempts.findLast((a) => a.task === task)?.provider
-    return dialog(
+    const lastAtt = run.attempts.findLast((a) => a.task === task)
+    const prev = lastAtt?.provider
+    dialog(
       title,
       (action === 'handoff'
-        ? '<label>Target provider<select name="provider"><option value="">Automatic (next healthy)</option>' +
+        ? '<label>Target provider<select name="provider" data-me-provider="1"><option value="">Automatic (next healthy)</option>' +
           Object.keys(status.health)
             .filter((p) => p !== prev)
             .map((p) => '<option value="' + html(p) + '">' + html(p) + '</option>')
             .join('') +
           '</select></label>'
         : '') +
+        '<div class="dialog-grid"><label>Model<select name="model" data-me-model="1"></select>' +
+        '<input type="text" name="model_custom" class="mono-input custom-model-input" data-me-custom="1" spellcheck="false" placeholder="Custom model ID" hidden /></label>' +
+        '<label>Reasoning effort<select name="effort" data-me-effort="1"></select></label></div>' +
         '<label>Instructions<textarea name="note" rows="5" required autofocus placeholder="Describe what to check or continue…"></textarea></label>',
       action === 'resume' ? 'Resume task' : 'Hand off task',
-      (data) => api(url + '/' + action, { ...data, provider: data.provider || undefined, task }),
+      (data) => {
+        const model = (data.model === '__custom__' ? data.model_custom : data.model || '').trim()
+        const effort = (data.effort || '').trim()
+        return api(url + '/' + action, {
+          note: data.note,
+          provider: data.provider || undefined,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+          task,
+        })
+      },
     )
+    const fields = $('fields')
+    const pSel = fields.querySelector('[data-me-provider]')
+    const getP = () => (action === 'resume' ? prev : pSel?.value || '')
+    const ctrl = wireModelEffortControls(fields, getP, {
+      model: (p) => {
+        if (!p) return 'Provider default'
+        if (action === 'resume' && lastAtt?.model) return 'Keep (' + modelDisplayName(p, lastAtt.model) + ')'
+        const def = status?.providers?.[p]
+        return def?.model ? 'Default (' + modelDisplayName(p, def.model) + ')' : 'CLI default'
+      },
+      effort: (p, m) => {
+        if (!p) return 'Provider default'
+        if (action === 'resume' && !m && lastAtt?.effort) return 'Keep (' + lastAtt.effort + ')'
+        const def = status?.providers?.[p]
+        return !m && def?.effort ? 'Default (' + def.effort + ')' : 'Model default'
+      },
+    })
+    ctrl.syncProvider('', '')
+    if (pSel) pSel.addEventListener('change', () => ctrl.syncProvider('', ''))
+    return
   }
   const title = {
     abort: 'Abort this run?',
@@ -1252,10 +1809,32 @@ async function act(action, task) {
 
 function updateFlowHints() {
   if (!status?.routes) return
-  if (status.routes.intake) $('flow-intake').textContent = status.routes.intake.join(' → ')
-  if (status.routes.plan) $('flow-plan').textContent = status.routes.plan.join(' → ')
-  $('capacity').textContent = 'Up to ' + status.maxWorkers + ' parallel workers'
-  $('flow-review').textContent = status.crossReview ? 'Heterogeneous cross-review' : status.routes.review.join(' → ')
+  const chosenProvider = $('provider-select')?.value || ''
+  if (chosenProvider) {
+    const def = status.providers?.[chosenProvider] ?? { model: '', effort: '' }
+    const m = readModelValue($('run-model'), $('run-model-custom')) || def.model || ''
+    const e = $('run-effort')?.value || (m && m !== def.model ? '' : def.effort) || ''
+    const label = formatResolvedSummary(chosenProvider, m, e)
+    $('flow-intake').textContent = label
+    $('flow-plan').textContent = label
+    $('capacity').textContent = label + ' · up to ' + status.maxWorkers
+    $('flow-review').textContent = status.crossReview ? 'Cross-review (avoids ' + chosenProvider + ')' : label
+    return
+  }
+  const intake = resolveStageDefault('intake')
+  const plan = resolveStageDefault('plan')
+  const impl = resolveStageDefault('implement')
+  const rev = resolveStageDefault('review')
+  if (intake) $('flow-intake').textContent = formatResolvedSummary(intake.provider, intake.model, intake.effort)
+  if (plan) $('flow-plan').textContent = formatResolvedSummary(plan.provider, plan.model, plan.effort)
+  $('capacity').textContent =
+    (impl ? formatResolvedSummary(impl.provider, impl.model, impl.effort) + ' · ' : '') +
+    'up to ' +
+    status.maxWorkers +
+    ' workers'
+  $('flow-review').textContent =
+    (status.crossReview ? 'Cross-review · ' : '') +
+    (rev ? formatResolvedSummary(rev.provider, rev.model, rev.effort) : '')
 }
 
 function ensureGlobalStream(afterSeq) {
@@ -1286,22 +1865,46 @@ $('cfg-reset').onclick = $('cfg-reset-bottom').onclick = () => {
   $('config-error').hidden = true
   renderConfigView()
 }
+$('cfg-refresh-models').onclick = () =>
+  busy($('cfg-refresh-models'), async () => {
+    await api('/doctor', {})
+    await load()
+    renderConfigProviders()
+    renderConfigRoutes()
+    notice('CLI model catalogs refreshed', 'ok')
+  })
 $('cfg-route-add-btn').onclick = () => {
   if (!configDraft) return
   const kind = $('cfg-route-kind').value
   if (!kind || configDraft.routes[kind]) return
-  const fallbackGroup = ['large_context', 'research'].includes(kind)
+  const fallbackGroup = ['large_context', 'research', 'frontend_ui', 'docs'].includes(kind)
     ? 'intake'
     : ['architecture', 'refactor', 'complex_debug'].includes(kind)
       ? 'plan'
       : 'implement'
-  configDraft.routes[kind] = [...(configDraft.routes[fallbackGroup] || configMeta.providers)]
+  configDraft.routes[kind] = [...(configDraft.routes[fallbackGroup] || configMeta.providers)].map(
+    (entry) => parseRouteEntry(entry).provider,
+  )
   renderConfigRoutes()
   updateConfigDirtyState()
 }
 $('config-view').addEventListener('input', (e) => {
   if (!configDraft) return
   const el = e.target
+  if (el.dataset.cfgPmodelCustom) {
+    const card = el.closest('[data-cfg-provider]')
+    if (!card) return
+    const p = card.dataset.cfgProvider
+    configDraft.providers[p].model = el.value.trim()
+    const effSel = card.querySelector('[data-cfg-peffort]')
+    if (effSel) {
+      const res = effortOptionsHtml(p, configDraft.providers[p].model, configDraft.providers[p].effort, 'CLI default')
+      effSel.innerHTML = res.html
+      effSel.disabled = res.disabled
+    }
+    updateConfigDirtyState()
+    return
+  }
   if (el.dataset.cfgPfield && el.type !== 'checkbox') {
     const card = el.closest('[data-cfg-provider]')
     if (!card) return
@@ -1328,7 +1931,7 @@ $('config-view').addEventListener('change', (e) => {
     updateConfigDirtyState()
     return
   }
-  const boolKeys = ['fastPath', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']
+  const boolKeys = ['fastPath', 'confirmPlan', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']
   for (const key of boolKeys) {
     if (el.id === 'cfg-' + key) {
       configDraft[key] = el.checked
@@ -1336,6 +1939,45 @@ $('config-view').addEventListener('change', (e) => {
       updateConfigDirtyState()
       return
     }
+  }
+  if (el.dataset.cfgPmodel) {
+    const card = el.closest('[data-cfg-provider]')
+    if (!card) return
+    const p = card.dataset.cfgProvider
+    const customInp = card.querySelector('[data-cfg-pmodel-custom]')
+    const effSel = card.querySelector('[data-cfg-peffort]')
+    const isCustom = el.value === '__custom__'
+    if (customInp) {
+      customInp.hidden = !isCustom
+      if (isCustom) {
+        customInp.value = configDraft.providers[p].model || ''
+        customInp.focus()
+      } else {
+        customInp.value = ''
+      }
+    }
+    if (!isCustom) {
+      configDraft.providers[p].model = el.value
+      const allowed = effortsForModel(p, el.value)
+      if (configDraft.providers[p].effort && !allowed.includes(configDraft.providers[p].effort)) {
+        configDraft.providers[p].effort = ''
+      }
+      if (effSel) {
+        const res = effortOptionsHtml(p, el.value, configDraft.providers[p].effort, 'CLI default')
+        effSel.innerHTML = res.html
+        effSel.disabled = res.disabled
+      }
+    }
+    updateConfigDirtyState()
+    return
+  }
+  if (el.dataset.cfgPeffort) {
+    const card = el.closest('[data-cfg-provider]')
+    if (!card) return
+    const p = card.dataset.cfgProvider
+    configDraft.providers[p].effort = el.value
+    updateConfigDirtyState()
+    return
   }
   if (el.dataset.cfgPfield && el.type === 'checkbox') {
     const card = el.closest('[data-cfg-provider]')
@@ -1368,6 +2010,38 @@ $('config-view').addEventListener('click', (e) => {
   const key = row.dataset.routeKey
   const list = configDraft.routes[key]
   if (!list) return
+  if (btn.dataset.routeEdit !== undefined) {
+    const idx = Number(btn.dataset.routeEdit)
+    const parsed = parseRouteEntry(list[idx])
+    const p = parsed.provider
+    const def = configDraft.providers[p] ?? { model: '', effort: '' }
+    dialog(
+      'Route override · ' + key + ' (' + p + ')',
+      '<p>Pin a specific model and reasoning effort for <code>' +
+        html(p) +
+        '</code> when handling <code>' +
+        html(key) +
+        '</code>, or leave as provider default.</p><div class="dialog-grid">' +
+        '<label>Model<select name="model" data-me-model="1"></select>' +
+        '<input type="text" name="model_custom" class="mono-input custom-model-input" data-me-custom="1" spellcheck="false" placeholder="Custom model ID" hidden /></label>' +
+        '<label>Reasoning effort<select name="effort" data-me-effort="1"></select></label></div>',
+      'Update route slot',
+      async (data) => {
+        const model = (data.model === '__custom__' ? data.model_custom : data.model || '').trim()
+        const effort = (data.effort || '').trim()
+        list[idx] = formatRouteEntry({ provider: p, model, effort })
+        renderConfigRoutes()
+        updateConfigDirtyState()
+      },
+    )
+    const fields = $('fields')
+    const ctrl = wireModelEffortControls(fields, () => p, {
+      model: () => (def.model ? 'Provider default (' + modelDisplayName(p, def.model) + ')' : 'Provider default'),
+      effort: (_p, m) => (!m && def.effort ? 'Provider default (' + def.effort + ')' : 'Model default'),
+    })
+    ctrl.syncProvider(parsed.model, parsed.effort)
+    return
+  }
   if (btn.dataset.routeMove) {
     const idx = Number(btn.dataset.routeIdx)
     const dir = Number(btn.dataset.routeMove)
@@ -1390,7 +2064,7 @@ $('config-view').addEventListener('click', (e) => {
   }
   if (btn.dataset.routeAdd) {
     const p = btn.dataset.routeAdd
-    if (!list.includes(p)) {
+    if (!list.some((x) => parseRouteEntry(x).provider === p)) {
       list.push(p)
       renderConfigRoutes()
       updateConfigDirtyState()
@@ -1426,6 +2100,10 @@ $('doctor').onclick = () =>
   busy($('doctor'), async () => {
     await api('/doctor', {})
     await load()
+    if (view === 'config' && configDraft) {
+      renderConfigProviders()
+      renderConfigRoutes()
+    }
     notice('Provider check complete', 'ok')
   })
 $('daemon').onclick = () =>
@@ -1517,11 +2195,116 @@ document.addEventListener('keydown', (e) => {
   }
 })
 
+$('gate').addEventListener('change', (e) => {
+  const el = e.target
+  const row = el.closest('[data-assign-kind]')
+  if (!row) return
+  const pSel = row.querySelector('[data-assign-field="provider"]')
+  const mSel = row.querySelector('[data-assign-field="model"]')
+  const cInp = row.querySelector('[data-assign-field="model-custom"]')
+  const eSel = row.querySelector('[data-assign-field="effort"]')
+  const effProvider = pSel.value || row.dataset.resolvedProvider || ''
+  const defCfg = status?.providers?.[effProvider] ?? { model: '', effort: '' }
+  if (el === pSel) {
+    const defModelLabel =
+      !pSel.value && row.dataset.resolvedModel
+        ? 'Auto (' + modelDisplayName(effProvider, row.dataset.resolvedModel) + ')'
+        : defCfg.model
+          ? 'Default (' + modelDisplayName(effProvider, defCfg.model) + ')'
+          : 'CLI default'
+    mSel.innerHTML = modelOptionsHtml(effProvider, '', defModelLabel)
+    if (cInp) {
+      cInp.hidden = true
+      cInp.value = ''
+    }
+    const effModel = !pSel.value ? row.dataset.resolvedModel || defCfg.model : defCfg.model
+    const defEffLabel =
+      !pSel.value && row.dataset.resolvedEffort
+        ? 'Auto (' + row.dataset.resolvedEffort + ')'
+        : defCfg.effort
+          ? 'Default (' + defCfg.effort + ')'
+          : 'Model default'
+    const res = effortOptionsHtml(effProvider, effModel, '', defEffLabel)
+    eSel.innerHTML = res.html
+    eSel.disabled = res.disabled
+  } else if (el === mSel) {
+    const isCustom = mSel.value === '__custom__'
+    if (cInp) {
+      cInp.hidden = !isCustom
+      if (isCustom) cInp.focus()
+      else cInp.value = ''
+    }
+    const rawModel = isCustom ? cInp?.value.trim() || '' : mSel.value
+    const effModel = rawModel || (!pSel.value ? row.dataset.resolvedModel || defCfg.model : defCfg.model)
+    const defEffLabel =
+      !rawModel && !pSel.value && row.dataset.resolvedEffort
+        ? 'Auto (' + row.dataset.resolvedEffort + ')'
+        : !rawModel && defCfg.effort
+          ? 'Default (' + defCfg.effort + ')'
+          : 'Model default'
+    const prevEff = eSel.value
+    const allowed = effortsForModel(effProvider, effModel)
+    const res = effortOptionsHtml(effProvider, effModel, allowed.includes(prevEff) ? prevEff : '', defEffLabel)
+    eSel.innerHTML = res.html
+    eSel.disabled = res.disabled
+  }
+})
+$('gate').addEventListener('input', (e) => {
+  const el = e.target
+  if (el.dataset.assignField !== 'model-custom') return
+  const row = el.closest('[data-assign-kind]')
+  if (!row) return
+  const pSel = row.querySelector('[data-assign-field="provider"]')
+  const eSel = row.querySelector('[data-assign-field="effort"]')
+  const effProvider = pSel.value || row.dataset.resolvedProvider || ''
+  const res = effortOptionsHtml(effProvider, el.value.trim(), eSel.value, 'Model default')
+  eSel.innerHTML = res.html
+  eSel.disabled = res.disabled
+})
+
+$('provider-select').onchange = () => syncRunModelControls('', '')
+$('run-model').onchange = () => {
+  const p = $('provider-select').value
+  const isCustom = $('run-model').value === '__custom__'
+  $('run-model-custom').hidden = !isCustom
+  if (isCustom) $('run-model-custom').focus()
+  else $('run-model-custom').value = ''
+  const m = readModelValue($('run-model'), $('run-model-custom'))
+  const def = status?.providers?.[p] ?? { model: '', effort: '' }
+  const effModel = m || def.model || ''
+  const defEffLabel = !m && def.effort ? 'Default (' + def.effort + ')' : 'Model default'
+  const prev = $('run-effort').value
+  const allowed = effortsForModel(p, effModel)
+  const res = effortOptionsHtml(p, effModel, allowed.includes(prev) ? prev : '', defEffLabel)
+  $('run-effort').innerHTML = res.html
+  $('run-effort').disabled = res.disabled
+  updateFlowHints()
+}
+$('run-model-custom').oninput = () => {
+  const p = $('provider-select').value
+  const res = effortOptionsHtml(p, $('run-model-custom').value.trim(), $('run-effort').value, 'Model default')
+  $('run-effort').innerHTML = res.html
+  $('run-effort').disabled = res.disabled
+  updateFlowHints()
+}
+$('run-effort').onchange = updateFlowHints
+
 $('create').onsubmit = (e) => {
   e.preventDefault()
   busy($('launch'), async () => {
     const data = Object.fromEntries(new FormData($('create')))
-    const r = await api('/runs', { ...data, fastPath: $('fast').checked, provider: data.provider || undefined })
+    const provider = data.provider || undefined
+    const model = provider ? readModelValue($('run-model'), $('run-model-custom')) || undefined : undefined
+    const effort = provider ? ($('run-effort').value || undefined) : undefined
+    const r = await api('/runs', {
+      raw_prompt: data.raw_prompt,
+      workspace_path: data.workspace_path,
+      permission: data.permission,
+      fastPath: $('fast').checked,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    })
     $('prompt').value = ''
     $('prompt-meta').textContent = 'Ctrl + Enter to start'
     $('filter').value = ''

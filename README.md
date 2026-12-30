@@ -39,6 +39,8 @@ For long prompts, pipe UTF-8 text to `pnpm orca run` and attach a watcher separa
 ~~~powershell
 pnpm orca show RUN
 pnpm orca watch RUN --afterSeq 0
+pnpm orca models
+pnpm orca assign RUN TASK --provider claude --model opus --effort xhigh
 pnpm orca gate RUN "Use the existing CSV format"
 pnpm orca gate RUN approve
 pnpm orca resume RUN TASK "Check the empty case too"
@@ -47,9 +49,9 @@ pnpm orca clear codex
 pnpm orca abort RUN
 ~~~
 
-- Intake can ask for clarification twice. Simple single-file work can skip planning.
+- Intake can ask for clarification twice. Simple single-file work on fast path skips planning and plan confirmation using default provider models.
 - Planning validates 1–8 tasks. Dependencies must exist and form a DAG.
-  Risks and blockers pause work. Answer with approve or reject.
+  With `confirmPlan` enabled (or when risks/blockers exist), work pauses at approval so you can inspect and override each task's provider, model, and reasoning effort (plus Review). Answer with approve or reject.
 - Workers default to workspace write access. Each retry creates a new attempt.
   A failed provider can cool down. The scheduler resumes at the earliest reset.
 - Review prefers another provider. It can approve, request revision, hand off or escalate.
@@ -84,12 +86,12 @@ Abort stops execution. Existing edits remain on disk.
 Edit [orchestrator.config.json](orchestrator.config.json). Run `pnpm orca restart` to reload.
 After changing the port, stop the daemon from the existing console and start it again.
 
-- Use --fast or --no-fast, --provider agy|claude|codex and --permission readonly|workspace_write|full_auto per run.
+- Use --fast or --no-fast, --confirm-plan or --no-confirm-plan, --provider agy|claude|codex, --model ID, --effort LEVEL and --permission readonly|workspace_write|full_auto per run.
   Full automation requires allowFullAuto in the configuration.
-- Override provider command, model, enabled or allowApiKey under providers.
+- Override provider command, default model, reasoning effort, enabled or allowApiKey under providers (or in the Web Config page, which fetches live model catalogs from each CLI).
   By default, the four API key variables in the spec are stripped.
   Opting in only passes through that provider's variables. Check the CLI's own account and billing settings.
-- Set routes by stage or task kind. Research and large_context inherit intake.
+- Set routes by stage or task kind using `provider` or `provider:model@effort` entries. Research, large_context, frontend_ui and docs inherit intake.
   Architecture, refactor and complex_debug inherit plan. Other worker kinds inherit implement.
 - Windows npm shims resolve to the JS entry point. Prompts go through UTF-8 stdin.
   The installed agy build uses -p= with stream-json input and output. Resume uses --resume.

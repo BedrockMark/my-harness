@@ -7,6 +7,7 @@
   "controlTimeoutMs": 180000,
   "workerTimeoutMs": 1200000,
   "fastPath": true,
+  "confirmPlan": true,
   "approveRisks": true,
   "worktrees": true,
   "crossReview": true,
@@ -14,14 +15,18 @@
   "allowFullAuto": false,
   "permission": "workspace_write",
   "routes": {
-    "intake": ["agy", "claude", "codex"],
+    "intake": ["agy:gemini-4-carbon@high", "claude", "codex"],
     "plan": ["claude", "codex", "agy"],
     "implement": ["codex", "claude", "agy"],
-    "review": ["claude", "codex", "agy"]
+    "review": ["claude", "codex", "agy"],
+    "research": ["agy", "claude", "codex"],
+    "large_context": ["agy", "claude", "codex"],
+    "frontend_ui": ["agy", "claude", "codex"],
+    "docs": ["agy:gemini-helium@high", "claude", "codex"]
   },
   "providers": {
-    "agy": { "enabled": true, "command": "agy", "model": "", "allowApiKey": false },
-    "claude": { "enabled": true, "command": "claude", "model": "", "allowApiKey": false },
-    "codex": { "enabled": true, "command": "codex", "model": "", "allowApiKey": false }
+    "agy": { "enabled": true, "command": "agy", "model": "gemini-4-neon", "effort": "xhigh", "allowApiKey": false },
+    "claude": { "enabled": true, "command": "claude", "model": "opus", "effort": "xhigh", "allowApiKey": false },
+    "codex": { "enabled": true, "command": "codex", "model": "gpt-6.3-astra", "effort": "xhigh", "allowApiKey": false }
   }
 }

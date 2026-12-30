@@ -135,12 +135,31 @@
               </label>
             </div>
 
+            <div id="run-model-row" class="settings mt-sm" hidden>
+              <label>
+                Model
+                <select id="run-model" name="model"></select>
+                <input
+                  id="run-model-custom"
+                  type="text"
+                  class="mono-input custom-model-input"
+                  spellcheck="false"
+                  placeholder="Enter custom model ID"
+                  hidden
+                />
+              </label>
+              <label>
+                Reasoning effort
+                <select id="run-effort" name="effort"></select>
+              </label>
+            </div>
+
             <div class="row launch">
               <label class="toggle-label">
                 <input type="checkbox" id="fast" />
                 <span>
                   <strong>Fast path</strong>
-                  <small>Skip planning for simple single-file tasks</small>
+                  <small>Skip planning &amp; confirmation for simple single-file tasks (uses default models)</small>
                 </span>
               </label>
               <button id="launch" class="primary ts-button" type="submit">
@@ -301,7 +320,14 @@
                 <input type="checkbox" id="cfg-fastPath" />
                 <span>
                   <strong>Fast path</strong>
-                  <small>Skip planning for simple single-file tasks by default</small>
+                  <small>Skip planning &amp; confirmation for simple single-file tasks (uses default provider models)</small>
+                </span>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="cfg-confirmPlan" />
+                <span>
+                  <strong>Confirm plan before work</strong>
+                  <small>Pause after multi-task planning to inspect and edit model &amp; effort assignments</small>
                 </span>
               </label>
               <label class="toggle-card">
@@ -343,9 +369,12 @@
           </section>
 
           <section class="config-card">
-            <div class="config-card-head">
-              <h2>Providers</h2>
-              <small>Enable/disable CLIs, override executable commands or models, and configure API key fallback</small>
+            <div class="config-card-head config-card-head-row">
+              <div>
+                <h2>Providers</h2>
+                <small>Configure CLI defaults (model &amp; reasoning effort), commands, and API key fallback</small>
+              </div>
+              <button type="button" id="cfg-refresh-models" class="ghost-btn">Refresh CLI models</button>
             </div>
             <div id="cfg-providers" class="provider-cfg-list"></div>
           </section>
@@ -354,7 +383,7 @@
             <div class="config-card-head config-card-head-row">
               <div>
                 <h2>Routing</h2>
-                <small>Provider priority order for each stage and optional task-kind overrides</small>
+                <small>Provider priority and optional per-route model/effort pins for stages and task kinds</small>
               </div>
               <div class="route-add-bar">
                 <select id="cfg-route-kind" aria-label="Task kind override"></select>

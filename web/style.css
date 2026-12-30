@@ -663,6 +663,49 @@ i.interrupted {
   background: var(--paper);
   color: var(--sub);
 }
+.model-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 560;
+  font-family: var(--mono);
+  background: #eff4f4;
+  border: 1px solid #d7e3e1;
+  color: #1c4447;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.effort-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 620;
+  font-family: var(--mono);
+  text-transform: lowercase;
+  background: #f5f0fc;
+  border: 1px solid #dfd3f2;
+  color: #543382;
+}
+.reason-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 560;
+  background: white;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.custom-model-input {
+  margin-top: 6px;
+}
 
 .providers {
   border-top: 1px solid var(--line);
@@ -1166,6 +1209,71 @@ input[type='checkbox'] {
   margin-top: 10px;
   font-size: 13px;
   font-weight: 560;
+}
+
+/* Plan & Model Assignment Editor inside Approval Gate */
+.plan-assign-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.plan-assign-row {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(215, 174, 102, 0.55);
+  border-radius: 9px;
+  padding: 11px 13px;
+  color: var(--ink-deep);
+}
+.plan-assign-row.is-review {
+  background: #f4faf7;
+  border-color: var(--ok-line);
+}
+.plan-assign-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.plan-assign-goal {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--ink-deep);
+  flex: 1;
+  min-width: 180px;
+}
+.plan-assign-controls {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.9fr) minmax(170px, 1.4fr) minmax(110px, 0.85fr);
+  gap: 10px;
+  align-items: start;
+}
+.plan-assign-controls label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sub);
+}
+.plan-assign-controls select,
+.plan-assign-controls input {
+  margin-top: 4px;
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+.plan-assign-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.dialog-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 14px;
+}
+.dialog-grid label {
+  margin-top: 0 !important;
 }
 
 /* Report Card */
@@ -1905,12 +2013,23 @@ dialog .actions {
 }
 .provider-cfg-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.35fr) minmax(0, 0.85fr) auto;
   gap: 12px;
-  align-items: end;
+  align-items: start;
 }
 .provider-cfg-fields label {
   font-size: 12.5px;
+}
+.provider-cfg-catalog {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.route-chip-sub {
+  font-size: 11px;
+  font-weight: 520;
+  opacity: 0.82;
+  padding-right: 4px;
 }
 .mono-input {
   font-family: var(--mono);
@@ -2154,7 +2273,9 @@ dialog .actions {
   .settings,
   .config-fields,
   .config-toggles,
-  .provider-cfg-fields {
+  .provider-cfg-fields,
+  .plan-assign-controls,
+  .dialog-grid {
     grid-template-columns: 1fr;
     gap: 12px;
   }

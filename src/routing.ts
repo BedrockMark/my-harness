@@ -1,4 +1,14 @@
-import { names, type Config, type Run, type Task, type Provider, type Health } from './model.ts'
+import {
+  names,
+  parseRouteTarget,
+  type Config,
+  type Control,
+  type Run,
+  type Task,
+  type Provider,
+  type Health,
+  type ResolvedAssignment,
+} from './model.ts'
 import { lastAttempt } from './prompts.ts'
 
 export const limited = (s: string) =>
@@ -37,37 +47,174 @@ export function primary(r: Run) {
   }
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
 }
-export function route(cfg: Config, health: Record<Provider, Health>, r: Run, t?: Task) {
-  const previous = lastAttempt(r, t)
-  const kind = t?.kind ?? r.stage
-  const group = ['large_context', 'research'].includes(kind)
-    ? 'intake'
-    : ['architecture', 'refactor', 'complex_debug'].includes(kind)
-      ? 'plan'
-      : 'implement'
-  const preferred = [r.provider, t?.provider, ...(cfg.routes[kind] ?? cfg.routes[group])]
-  const all = [...new Set(preferred.filter((p): p is Provider => !!p))]
-  if (r.stage === 'review' && cfg.crossReview) {
-    const main = primary(r)
-    all.sort((a, b) => Number(a === main) - Number(b === main))
+export function routeGroup(kind: string): 'intake' | 'plan' | 'implement' {
+  if (['large_context', 'research', 'frontend_ui', 'docs'].includes(kind)) return 'intake'
+  if (['architecture', 'refactor', 'complex_debug'].includes(kind)) return 'plan'
+  return 'implement'
+}
+type Candidate = { provider: Provider; model?: string; effort?: string; reason: string }
+
+function resolveModelEffort(cfg: Config, provider: Provider, explicitModel?: string, explicitEffort?: string) {
+  const def = cfg.providers[provider]
+  const m = explicitModel?.trim() || ''
+  const e = explicitEffort?.trim() || ''
+  const model = m || def.model || ''
+  // Avoid inheriting the default model's effort when explicitly switching to a different model.
+  const effort = e || (m && m !== def.model ? '' : def.effort) || ''
+  return { model, effort }
+}
+
+function dedupe(items: Candidate[]): Candidate[] {
+  const seen = new Set<Provider>()
+  const out: Candidate[] = []
+  for (const item of items) {
+    if (seen.has(item.provider)) continue
+    seen.add(item.provider)
+    out.push(item)
   }
-  const forced = t?.next?.mode === 'resume' ? previous?.provider : (t?.next?.provider ?? r.repair?.provider)
-  const choices = forced
+  return out
+}
+
+function candidates(
+  cfg: Config,
+  r: Run,
+  t?: Task,
+  stageOverride?: Control,
+  projectedPrimary?: Provider,
+): Candidate[] {
+  const stage = stageOverride ?? r.stage
+  const previous = t ? lastAttempt(r, t) : r.attempts.findLast((a) => !a.task && a.stage === stage)
+  const kind = t?.kind ?? stage
+  const group = t ? routeGroup(kind) : stage
+  const routeKey = cfg.routes[kind] ? kind : group
+  const routeEntries: Candidate[] = (cfg.routes[routeKey] ?? []).map((entry) => ({
+    ...parseRouteTarget(entry),
+    reason: 'route:' + routeKey,
+  }))
+
+  const preferred: Candidate[] = []
+  const so = !t ? r.stageOverrides?.[stage as Control] : undefined
+  if (t) {
+    if (t.assignedBy === 'user' && t.provider) {
+      preferred.push({ provider: t.provider, model: t.model, effort: t.effort, reason: 'user' })
+    }
+    if (r.provider) {
+      preferred.push({ provider: r.provider, model: r.model, effort: r.effort, reason: 'run' })
+    }
+    if (t.provider && t.assignedBy !== 'user') {
+      preferred.push({ provider: t.provider, model: t.model, effort: t.effort, reason: 'planner' })
+    }
+    preferred.push(...routeEntries)
+  } else {
+    if (so?.provider) {
+      preferred.push({ provider: so.provider, model: so.model, effort: so.effort, reason: 'user' })
+    }
+    if (r.provider) {
+      preferred.push({ provider: r.provider, model: r.model, effort: r.effort, reason: 'run' })
+    }
+    preferred.push(...routeEntries)
+  }
+
+  const all = dedupe(preferred)
+  if (!t && stage === 'review' && cfg.crossReview && !so?.provider) {
+    const main = primary(r) ?? projectedPrimary
+    if (main) {
+      all.sort((a, b) => Number(a.provider === main) - Number(b.provider === main))
+      if (all[0] && all[0].provider !== main && all.some((c) => c.provider === main) && all[0].reason !== 'run') {
+        all[0] = { ...all[0], reason: 'cross_review' }
+      }
+    }
+  }
+  if (!t && so && !so.provider && (so.model || so.effort) && all[0]) {
+    all[0] = {
+      ...all[0],
+      ...(so.model ? { model: so.model } : {}),
+      ...(so.effort ? { effort: so.effort } : {}),
+      reason: 'user',
+    }
+  }
+
+  const forced: Candidate | undefined =
+    t?.next?.mode === 'resume'
+      ? previous
+        ? {
+            provider: previous.provider,
+            model: t.next.model ?? previous.model,
+            effort: t.next.effort ?? previous.effort,
+            reason: 'resume',
+          }
+        : undefined
+      : t?.next?.provider
+        ? { provider: t.next.provider, model: t.next.model, effort: t.next.effort, reason: t.next.mode }
+        : !t && !stageOverride && r.repair?.provider
+          ? {
+              provider: r.repair.provider,
+              model: previous?.model,
+              effort: previous?.effort,
+              reason: 'repair',
+            }
+          : undefined
+
+  let choices: Candidate[] = forced
     ? [forced]
     : t?.next?.mode === 'handoff'
-      ? [...new Set([...all, ...names])].filter((p) => p !== previous?.provider)
+      ? dedupe([...all, ...names.map((provider): Candidate => ({ provider, reason: 'handoff' }))]).filter(
+          (c) => c.provider !== previous?.provider,
+        )
       : all
+
   if (
     !forced &&
+    !stageOverride &&
     previous &&
     ['failed', 'interrupted'].includes(previous.status) &&
-    choices.includes(previous.provider) &&
+    choices.some((c) => c.provider === previous.provider) &&
     t?.next?.mode !== 'handoff'
   ) {
-    choices.sort((a, b) => Number(b === previous.provider) - Number(a === previous.provider))
+    choices = [...choices].sort((a, b) => Number(b.provider === previous.provider) - Number(a.provider === previous.provider))
   }
-  const usable = choices.filter((p) => cfg.providers[p].enabled && health[p].available)
+  return choices
+}
+
+export function route(cfg: Config, health: Record<Provider, Health>, r: Run, t?: Task) {
+  const choices = candidates(cfg, r, t)
+  const usable = choices.filter((c) => cfg.providers[c.provider].enabled && health[c.provider].available)
   if (!usable.length) throw Error('No eligible provider. Check doctor, sign in or select another provider.')
-  const ready = usable.find((p) => health[p].cooldown_until <= Date.now())
-  return { ready, wake: Math.min(...usable.map((p) => health[p].cooldown_until)) }
+  const now = Date.now()
+  const hit = usable.find((c) => health[c.provider].cooldown_until <= now)
+  const wake = Math.min(...usable.map((c) => health[c.provider].cooldown_until))
+  if (!hit) return { ready: undefined, model: '', effort: '', reason: '', wake }
+  const { model, effort } = resolveModelEffort(cfg, hit.provider, hit.model, hit.effort)
+  return { ready: hit.provider, model, effort, reason: hit.reason, wake }
+}
+
+export function previewRoute(
+  cfg: Config,
+  health: Record<Provider, Health>,
+  r: Run,
+  t?: Task,
+  stageOverride?: Control,
+  projectedPrimary?: Provider,
+): ResolvedAssignment {
+  const choices = candidates(cfg, r, t, stageOverride, projectedPrimary)
+  const now = Date.now()
+  const enabled = choices.filter((c) => cfg.providers[c.provider].enabled)
+  const available = enabled.filter((c) => health[c.provider]?.available)
+  const chosen =
+    available.find((c) => (health[c.provider]?.cooldown_until ?? 0) <= now) ??
+    available[0] ??
+    enabled[0] ??
+    choices[0] ?? { provider: names[0], reason: 'default' }
+  const h = health[chosen.provider]
+  const cooling = !!h && h.cooldown_until > now
+  const { model, effort } = resolveModelEffort(cfg, chosen.provider, chosen.model, chosen.effort)
+  return {
+    provider: chosen.provider,
+    model,
+    effort,
+    reason: chosen.reason,
+    available: !!h?.available && cfg.providers[chosen.provider].enabled,
+    cooling,
+    ...(cooling ? { cooldown_until: h.cooldown_until } : {}),
+  }
 }
