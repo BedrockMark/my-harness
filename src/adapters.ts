@@ -1,9 +1,176 @@
+import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { temp, type Adapter, type Config, type Provider, type Request } from './model.ts'
-import { environment, executable, invoke } from './process.ts'
+import { createInterface } from 'node:readline'
+import {
+  temp,
+  type Adapter,
+  type Config,
+  type DoctorResult,
+  type Provider,
+  type Quota,
+  type QuotaWindow,
+  type Request,
+} from './model.ts'
+import { environment, executable, invoke, terminate } from './process.ts'
 import { limited } from './routing.ts'
+
+const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
+
+function parseResetMs(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0)
+    return value > 1e12 ? value : value * 1000
+  if (typeof value === 'string' && value.trim()) {
+    const n = Number(value)
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000
+    const ms = Date.parse(value)
+    if (Number.isFinite(ms) && ms > 0) return ms
+  }
+  return undefined
+}
+
+export function parseAgyQuota(raw: string, model = '', now = Date.now()): Quota | undefined {
+  let parsed: any
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  const groups: any[] = parsed?.command?.data?.groups
+  if (!Array.isArray(groups) || !groups.length) return undefined
+  const thirdParty = /claude|gpt|opus|sonnet|haiku|\bo[134]\b/i.test(model)
+  const group =
+    groups.find((g) =>
+      thirdParty
+        ? /claude|gpt/i.test(String(g?.name ?? '')) ||
+          (Array.isArray(g?.buckets) && g.buckets.some((b: any) => String(b?.id ?? '').startsWith('3p-')))
+        : /gemini/i.test(String(g?.name ?? '')) ||
+          (Array.isArray(g?.buckets) && g.buckets.some((b: any) => String(b?.id ?? '').startsWith('gemini-'))),
+    ) ?? groups[0]
+  const buckets: any[] = Array.isArray(group?.buckets) ? group.buckets : []
+  let fiveHour: QuotaWindow | undefined
+  let weekly: QuotaWindow | undefined
+  for (const b of buckets) {
+    if (typeof b?.remaining_fraction !== 'number' || !Number.isFinite(b.remaining_fraction)) continue
+    const resetAt = parseResetMs(b.reset_time)
+    const entry: QuotaWindow = {
+      remaining: clampPct(b.remaining_fraction * 100),
+      ...(resetAt ? { resetAt } : {}),
+    }
+    const win = String(b.window ?? '').toLowerCase()
+    const key = String(b.id ?? '') + ' ' + String(b.name ?? '')
+    if (win === '5h' || /5h|five.?hour/i.test(key)) fiveHour = entry
+    else if (win === 'weekly' || /week|7d/i.test(key)) weekly = entry
+  }
+  return fiveHour || weekly ? { fiveHour, weekly, updated: now } : undefined
+}
+
+export function parseCodexQuota(payload: unknown, now = Date.now()): Quota | undefined {
+  const root = (payload as any)?.result ?? payload
+  const rl = root?.rateLimits ?? root?.rateLimitsByLimitId?.codex
+  if (!rl || typeof rl !== 'object') return undefined
+  const toWindow = (w: any): QuotaWindow | undefined => {
+    if (!w || typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent)) return undefined
+    const resetAt = parseResetMs(w.resetsAt)
+    return { remaining: clampPct(100 - w.usedPercent), ...(resetAt ? { resetAt } : {}) }
+  }
+  let fiveHour: QuotaWindow | undefined
+  let weekly: QuotaWindow | undefined
+  const windows = [
+    { w: rl.primary, fallback: 'fiveHour' as const },
+    { w: rl.secondary, fallback: 'weekly' as const },
+  ]
+  for (const { w, fallback } of windows) {
+    const parsed = toWindow(w)
+    if (!parsed) continue
+    const mins = typeof w.windowDurationMins === 'number' ? w.windowDurationMins : undefined
+    if (mins !== undefined && mins <= 360) fiveHour = parsed
+    else if (mins !== undefined && mins >= 1440) weekly = parsed
+    else if (fallback === 'fiveHour' && !fiveHour) fiveHour = parsed
+    else if (fallback === 'weekly' && !weekly) weekly = parsed
+  }
+  return fiveHour || weekly ? { fiveHour, weekly, updated: now } : undefined
+}
+
+export function parseClaudeRateLimit(info: any): Partial<Pick<Quota, 'fiveHour' | 'weekly'>> | undefined {
+  if (!info || typeof info !== 'object') return undefined
+  const toWindow = (u: unknown, reset: unknown): QuotaWindow | undefined => {
+    if (typeof u !== 'number' || !Number.isFinite(u)) return undefined
+    const pct = u <= 1 ? (1 - u) * 100 : 100 - u
+    const resetAt = parseResetMs(reset)
+    return { remaining: clampPct(pct), ...(resetAt ? { resetAt } : {}) }
+  }
+  const out: Partial<Pick<Quota, 'fiveHour' | 'weekly'>> = {}
+  const unified = info.unifiedWindows
+  if (unified && typeof unified === 'object') {
+    const fh = toWindow(unified.five_hour?.utilization, unified.five_hour?.resets_at ?? unified.five_hour?.resetsAt)
+    const wk = toWindow(unified.seven_day?.utilization, unified.seven_day?.resets_at ?? unified.seven_day?.resetsAt)
+    if (fh) out.fiveHour = fh
+    if (wk) out.weekly = wk
+  }
+  if (typeof info.utilization === 'number') {
+    const w = toWindow(info.utilization, info.resetsAt ?? info.resets_at)
+    const kind = String(info.rateLimitType ?? info.rate_limit_type ?? '').toLowerCase()
+    if (w && /five|5h/.test(kind)) out.fiveHour = w
+    else if (w && /seven|week|7d/.test(kind)) out.weekly = w
+  }
+  return out.fiveHour || out.weekly ? out : undefined
+}
+
+export function queryCodexQuota(command: string[], env: NodeJS.ProcessEnv, timeout = 12000): Promise<Quota | undefined> {
+  return new Promise((ok) => {
+    const child = spawn(command[0], [...command.slice(1), 'app-server', '--listen', 'stdio://'], {
+      env,
+      cwd: temp,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: 'pipe',
+    })
+    let settled = false
+    let sentRead = false
+    const finish = (quota?: Quota) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        child.stdin.end()
+      } catch {}
+      const cleanup = child.pid && child.exitCode === null ? terminate(child.pid).catch(() => {}) : Promise.resolve()
+      void cleanup.finally(() => ok(quota))
+    }
+    const timer = setTimeout(() => finish(), timeout)
+    child.on('error', () => finish())
+    child.on('close', () => finish())
+    child.stderr.resume()
+    child.stdin.on('error', () => {})
+    child.stdout.setEncoding('utf8')
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    lines.on('line', (line) => {
+      if (settled) return
+      let msg: any
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (msg.id === 1 && !sentRead) {
+        sentRead = true
+        child.stdin.write(JSON.stringify({ method: 'initialized', params: {} }) + '\n')
+        child.stdin.write(JSON.stringify({ method: 'account/rateLimits/read', id: 2, params: {} }) + '\n')
+      } else if (msg.id === 2) {
+        finish(parseCodexQuota(msg))
+      }
+    })
+    child.stdin.write(
+      JSON.stringify({
+        method: 'initialize',
+        id: 1,
+        params: { clientInfo: { name: 'orca', title: 'Orca', version: '0.1.0' } },
+      }) + '\n',
+    )
+  })
+}
 
 export function flags(q: Request, model: string, schema?: string) {
   const read = q.permission === 'readonly',
@@ -83,8 +250,12 @@ export function decoder(q: Request) {
       error = String(e.error?.message ?? e.message ?? e.result?.error ?? e.result ?? e.error ?? s)
       if (limited(error) || e.type !== 'error') throw Error(error)
     }
-    if (e.type === 'rate_limit_event' && e.rate_limit_info?.status === 'rejected')
-      throw Error('Rate limit resetsAt ' + e.rate_limit_info.resetsAt)
+    if (e.type === 'rate_limit_event') {
+      const patch = parseClaudeRateLimit(e.rate_limit_info)
+      if (patch) q.quota?.(patch)
+      if (e.rate_limit_info?.status === 'rejected')
+        throw Error('Rate limit resetsAt ' + e.rate_limit_info.resetsAt)
+    }
     if (q.provider === 'codex') {
       if (e.type === 'turn.completed') error = ''
       if (e.item?.type === 'agent_message' && e.type === 'item.completed') {
@@ -125,11 +296,13 @@ export class CliAdapter implements Adapter {
   constructor(cfg: Config) {
     this.cfg = cfg
   }
-  async doctor(p: Provider) {
+  async doctor(p: Provider): Promise<DoctorResult> {
     const settings = this.cfg.providers[p]
+    const command = executable(settings.command)
+    const env = environment(p, settings.allowApiKey)
     const args = { codex: ['login', 'status'], claude: ['auth', 'status', '--text'], agy: ['usage', '--json'] }
-    const out = await invoke(executable(settings.command), args[p], '', {
-      env: environment(p, settings.allowApiKey),
+    const out = await invoke(command, args[p], '', {
+      env,
       cwd: temp,
       timeout: 20000,
     })
@@ -141,7 +314,11 @@ export class CliAdapter implements Adapter {
         (p === 'claude' && !/Login method: (?:Claude|.*subscription)/i.test(out)))
     )
       throw Error('Subscription login required')
-    return settings.allowApiKey ? 'Ready (API fallback enabled)' : 'Ready'
+    const detail = settings.allowApiKey ? 'Ready (API fallback enabled)' : 'Ready'
+    let quota: Quota | undefined
+    if (p === 'agy') quota = parseAgyQuota(out, settings.model)
+    else if (p === 'codex') quota = await queryCodexQuota(command, env)
+    return quota ? { detail, quota } : detail
   }
   async execute(q: Request) {
     const settings = this.cfg.providers[q.provider]

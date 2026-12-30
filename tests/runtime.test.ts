@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { config, names, temp, type Request, type Stream } from '../src/model.ts'
-import { decoder, flags } from '../src/adapters.ts'
+import { decoder, flags, parseAgyQuota, parseClaudeRateLimit, parseCodexQuota } from '../src/adapters.ts'
 import { environment, invoke } from '../src/process.ts'
 import { controlServer } from '../src/server.ts'
 import { Engine } from '../src/engine.ts'
@@ -154,6 +154,120 @@ test('HTTP submission, replay by cursor, authentication of local requests, gatin
   assert(aborted)
   assert.equal(engine.get(id).status, 'aborted')
   assert(!existsSync(join(temp, 'a.txt')))
+})
+test('CLI quota parsers for agy, codex, and claude rate_limit_event', async () => {
+  const agyOut = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.759, reset_time: '2026-12-30T17:51:58Z' },
+              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.604, reset_time: '2026-12-30T04:38:41Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.9 },
+              { id: '3p-5h', window: '5h', remaining_fraction: 0.42 },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  const agyGemini = parseAgyQuota(agyOut, '', 1000)
+  assert.deepEqual(agyGemini, {
+    fiveHour: { remaining: 60, resetAt: Date.parse('2026-12-30T04:38:41Z') },
+    weekly: { remaining: 76, resetAt: Date.parse('2026-12-30T17:51:58Z') },
+    updated: 1000,
+  })
+  const agy3p = parseAgyQuota(agyOut, 'claude-sonnet', 2000)
+  assert.deepEqual(agy3p, {
+    fiveHour: { remaining: 42 },
+    weekly: { remaining: 90 },
+    updated: 2000,
+  })
+  assert.equal(parseAgyQuota('not json'), undefined)
+
+  const codexQuota = parseCodexQuota(
+    {
+      id: 2,
+      result: {
+        rateLimits: {
+          primary: { usedPercent: 62, windowDurationMins: 300, resetsAt: 1798613472 },
+          secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: 1799200272 },
+        },
+      },
+    },
+    3000,
+  )
+  assert.deepEqual(codexQuota, {
+    fiveHour: { remaining: 38, resetAt: 1798613472000 },
+    weekly: { remaining: 90, resetAt: 1799200272000 },
+    updated: 3000,
+  })
+
+  const patches: unknown[] = []
+  const stream = decoder({
+    provider: 'claude',
+    cwd: temp,
+    prompt: 'hi',
+    stage: 'work',
+    permission: 'readonly',
+    timeout: 5000,
+    signal: new AbortController().signal,
+    emit: () => {},
+    quota: (patch) => patches.push(patch),
+  })
+  stream.line(
+    JSON.stringify({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.25, resetsAt: 1800000000 },
+    }),
+  )
+  assert.deepEqual(patches, [{ fiveHour: { remaining: 75, resetAt: 1800000000000 } }])
+  assert.deepEqual(
+    parseClaudeRateLimit({
+      unifiedWindows: {
+        five_hour: { utilization: 0.4, resets_at: 1800000000 },
+        seven_day: { utilization: 0.15, resets_at: 1800500000 },
+      },
+    }),
+    {
+      fiveHour: { remaining: 60, resetAt: 1800000000000 },
+      weekly: { remaining: 85, resetAt: 1800500000000 },
+    },
+  )
+
+  const cfg = config()
+  const store = new Store(':memory:')
+  let failAgy = false
+  const engine = new Engine(store, cfg, {
+    async doctor(p) {
+      if (p === 'agy') {
+        if (failAgy) throw Error('offline')
+        return { detail: 'Ready', quota: agyGemini }
+      }
+      if (p === 'codex') return { detail: 'Ready', quota: codexQuota }
+      return 'Ready'
+    },
+    async execute() {
+      return ''
+    },
+  })
+  await engine.doctor()
+  assert.deepEqual(store.health.agy.quota, agyGemini)
+  assert.deepEqual(store.health.codex.quota, codexQuota)
+  assert.equal(store.health.claude.quota, undefined)
+  failAgy = true
+  await engine.doctor()
+  assert.equal(store.health.agy.available, false)
+  assert.equal(store.health.agy.quota, undefined)
 })
 
 test('HTTP config endpoint validates, persists to disk, and live-reloads engine', async (ctx) => {

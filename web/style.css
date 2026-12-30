@@ -679,8 +679,9 @@ i.interrupted {
 
 .provider {
   padding: 7px 9px;
-  gap: 8px;
+  gap: 6px 8px;
   flex-wrap: wrap;
+  justify-content: flex-start;
   background: white;
   border: 1px solid var(--line);
   border-radius: 8px;
