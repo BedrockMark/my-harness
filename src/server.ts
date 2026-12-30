@@ -2,8 +2,21 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { configPath, kinds, names, root, saveConfig, vendor } from './model.ts'
+import {
+  applyPreset,
+  configPath,
+  detectPreset,
+  kinds,
+  names,
+  presetSchema,
+  presets,
+  root,
+  routeCatalog,
+  saveConfig,
+  vendor,
+} from './model.ts'
 import { Engine } from './engine.ts'
+import { previewConfiguredRoutes } from './routing.ts'
 import type { Event } from './store.ts'
 import { changes, integrate } from './workspace.ts'
 
@@ -105,6 +118,11 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
           health: engine.store.health,
           providers: engine.cfg.providers,
           routes: engine.cfg.routes,
+          burstGuardPct: engine.cfg.burstGuardPct,
+          preset: detectPreset(engine.cfg),
+          presets,
+          routeCatalog,
+          routePreview: previewConfiguredRoutes(engine.cfg, engine.store.health),
           allowFullAuto: engine.cfg.allowFullAuto,
           maxWorkers: engine.cfg.maxWorkers,
           maxFailures: engine.cfg.maxFailures,
@@ -145,16 +163,26 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
         if (get)
           return json({
             config: engine.cfg,
+            preset: detectPreset(engine.cfg),
+            presets,
+            routeCatalog,
+            routePreview: previewConfiguredRoutes(engine.cfg, engine.store.health),
             activePort,
             restartRequired: activePort !== 0 && engine.cfg.port !== activePort,
             canRestart: !!restart,
             kinds: [...kinds],
             providers: [...names],
           })
-        const saved = saveConfig(data, cfgFile)
+        const nextInput =
+          data && typeof data === 'object' && typeof data.preset === 'string' && Object.keys(data).length === 1
+            ? applyPreset(structuredClone(engine.cfg), presetSchema.parse(data.preset))
+            : data
+        const saved = saveConfig(nextInput, cfgFile)
         await engine.applyConfig(saved)
         return json({
           config: saved,
+          preset: detectPreset(saved),
+          routePreview: previewConfiguredRoutes(saved, engine.store.health),
           activePort,
           restartRequired: activePort !== 0 && saved.port !== activePort,
           canRestart: !!restart,

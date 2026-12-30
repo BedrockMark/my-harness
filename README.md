@@ -40,7 +40,12 @@ For long prompts, pipe UTF-8 text to `pnpm orca run` and attach a watcher separa
 pnpm orca show RUN
 pnpm orca watch RUN --afterSeq 0
 pnpm orca models
+pnpm orca config
+pnpm orca preset efficiency
+pnpm orca routes
+pnpm orca route fast codex:gpt-6.3-astra@medium claude:sonnet@medium agy:gemini-helium@high
 pnpm orca assign RUN TASK --provider claude --model opus --effort xhigh
+pnpm orca assign RUN --stage review --provider codex --model gpt-6.3-astra --effort high
 pnpm orca gate RUN "Use the existing CSV format"
 pnpm orca gate RUN approve
 pnpm orca resume RUN TASK "Check the empty case too"
@@ -49,7 +54,7 @@ pnpm orca clear codex
 pnpm orca abort RUN
 ~~~
 
-- Intake can ask for clarification twice. Simple single-file work on fast path skips planning and plan confirmation using default provider models.
+- Intake can ask for clarification twice. Simple single-file work on fast path skips planning and plan confirmation using the dedicated `fast` route.
 - Planning validates 1–8 tasks. Dependencies must exist and form a DAG.
   With `confirmPlan` enabled (or when risks/blockers exist), work pauses at approval so you can inspect and override each task's provider, model, and reasoning effort (plus Review). Answer with approve or reject.
 - Workers default to workspace write access. Each retry creates a new attempt.
@@ -86,13 +91,14 @@ Abort stops execution. Existing edits remain on disk.
 Edit [orchestrator.config.json](orchestrator.config.json). Run `pnpm orca restart` to reload.
 After changing the port, stop the daemon from the existing console and start it again.
 
-- Use --fast or --no-fast, --confirm-plan or --no-confirm-plan, --provider agy|claude|codex, --model ID, --effort LEVEL and --permission readonly|workspace_write|full_auto per run.
+- Use --profile efficiency|max_power|burst_saver, --fast or --no-fast, --confirm-plan or --no-confirm-plan, --provider agy|claude|codex, --model ID, --effort LEVEL and --permission readonly|workspace_write|full_auto per run.
   Full automation requires allowFullAuto in the configuration.
-- Override provider command, default model, reasoning effort, enabled or allowApiKey under providers (or in the Web Config page, which fetches live model catalogs from each CLI).
+- Switch presets anytime via the Web Config page (`Efficiency`, `Max Power`, `Burst Saver`) or `pnpm orca preset [NAME]`.
+  `burstGuardPct` (default `10` in `efficiency`) shifts untagged auto-routes to the next healthy provider when the active 5-hour window drops to or below the threshold; exhausted (`0%`) quota windows are skipped immediately until `resetAt`.
+- Override provider command, default model, reasoning effort, enabled or allowApiKey under providers (or in the Web Config page, which fetches live model catalogs from each CLI and provides an inline zero-modal route matrix).
   By default, the four API key variables in the spec are stripped.
   Opting in only passes through that provider's variables. Check the CLI's own account and billing settings.
-- Set routes by stage or task kind using `provider` or `provider:model@effort` entries. Research, large_context, frontend_ui and docs inherit intake.
-  Architecture, refactor and complex_debug inherit plan. Other worker kinds inherit implement.
+- All 15 routes (`intake`, `plan`, `review`, `fast`, and all 11 task kinds) are materialized explicitly in `orchestrator.config.json` using `provider` or `provider:model@effort` entries. Unconfigured minimal configs fall back via `routeGroup` (and `fast` falls back to `implement`).
 - Windows npm shims resolve to the JS entry point. Prompts go through UTF-8 stdin.
   The installed agy build uses -p= with stream-json input and output. Resume uses --resume.
   Codex uses exec resume. Claude uses --resume.

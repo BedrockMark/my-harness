@@ -3,7 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { config, formatRouteTarget, names, parseRouteTarget, temp, type Request, type Stream } from '../src/model.ts'
+import {
+  config,
+  detectPreset,
+  formatRouteTarget,
+  names,
+  parseRouteTarget,
+  temp,
+  type Request,
+  type Stream,
+} from '../src/model.ts'
 import {
   decoder,
   flags,
@@ -323,6 +332,9 @@ test('HTTP config endpoint validates, persists to disk, and live-reloads engine'
   assert.equal(initial.activePort, address.port)
   assert.equal(initial.config.maxWorkers, cfg.maxWorkers)
   assert(initial.kinds.includes('research'))
+  assert(initial.presets?.efficiency && initial.presets?.max_power && initial.presets?.burst_saver)
+  assert(Array.isArray(initial.routeCatalog) && initial.routeCatalog.length === 15)
+  assert(initial.routePreview?.intake && initial.routePreview?.fast)
 
   // Reject unauthenticated POST and invalid config combinations.
   assert.equal((await fetch(url + '/api/config', { method: 'POST', body: '{}' })).status, 403)
@@ -379,6 +391,15 @@ test('HTTP config endpoint validates, persists to disk, and live-reloads engine'
   assert.equal(runRes.status, 201)
   const { id } = (await runRes.json()) as { id: string }
   await post('runs/' + id + '/abort', {})
+
+  // Apply a built-in preset directly via { preset } payload and verify CRLF persistence.
+  const presetRes = await post('config', { preset: 'burst_saver' })
+  assert.equal(presetRes.status, 200)
+  const presetBody = (await presetRes.json()) as any
+  assert.equal(presetBody.preset, 'burst_saver')
+  assert.equal(detectPreset(engine.cfg), 'burst_saver')
+  assert.equal(engine.cfg.burstGuardPct, 20)
+  assert(readFileSync(cfgFile, 'utf8').includes('\r\n'))
 })
 
 test('CLI model catalog parsers, effort flag resolution, route target parsing, and HTTP /assign', async (ctx) => {

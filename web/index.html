@@ -116,7 +116,16 @@
           </div>
 
           <div class="options-card">
-            <div class="settings">
+            <div class="settings settings-3">
+              <label>
+                Routing profile
+                <select name="profile" id="profile-select">
+                  <option value="">Config default</option>
+                  <option value="efficiency">Efficiency</option>
+                  <option value="max_power">Max Power</option>
+                  <option value="burst_saver">Burst Saver</option>
+                </select>
+              </label>
               <label>
                 Preferred provider
                 <select name="provider" id="provider-select">
@@ -155,13 +164,22 @@
             </div>
 
             <div class="row launch">
-              <label class="toggle-label">
-                <input type="checkbox" id="fast" />
-                <span>
-                  <strong>Fast path</strong>
-                  <small>Skip planning &amp; confirmation for simple single-file tasks (uses default models)</small>
-                </span>
-              </label>
+              <div class="launch-toggles">
+                <label class="toggle-label">
+                  <input type="checkbox" id="fast" />
+                  <span>
+                    <strong>Fast path</strong>
+                    <small>Skip planning &amp; confirmation for 1-file tasks (uses fast route)</small>
+                  </span>
+                </label>
+                <label class="toggle-label">
+                  <input type="checkbox" id="confirm-plan" />
+                  <span>
+                    <strong>Confirm plan</strong>
+                    <small>Pause after planning to review or override task models</small>
+                  </span>
+                </label>
+              </div>
               <button id="launch" class="primary ts-button" type="submit">
                 <span>Start run</span>
                 <kbd class="kbd-light" aria-hidden="true">Ctrl ↵</kbd>
@@ -320,7 +338,7 @@
                 <input type="checkbox" id="cfg-fastPath" />
                 <span>
                   <strong>Fast path</strong>
-                  <small>Skip planning &amp; confirmation for simple single-file tasks (uses default provider models)</small>
+                  <small>Skip planning &amp; confirmation for simple 1-file tasks (uses fast route)</small>
                 </span>
               </label>
               <label class="toggle-card">
@@ -382,13 +400,29 @@
           <section class="config-card">
             <div class="config-card-head config-card-head-row">
               <div>
-                <h2>Routing</h2>
-                <small>Provider priority and optional per-route model/effort pins for stages and task kinds</small>
+                <div class="row config-title-row">
+                  <h2>Routing &amp; presets</h2>
+                  <span id="cfg-preset-badge" class="pill mono">efficiency</span>
+                </div>
+                <small>Pick a scientifically calibrated preset or tune any route slot inline (no modals)</small>
               </div>
               <div class="route-add-bar">
-                <select id="cfg-route-kind" aria-label="Task kind override"></select>
-                <button type="button" id="cfg-route-add-btn">Add override</button>
+                <button type="button" id="cfg-reset-routes" class="ghost-btn">Reset routes to preset</button>
+                <span id="cfg-route-add-wrap" class="route-add-bar" hidden>
+                  <select id="cfg-route-kind" aria-label="Task kind override"></select>
+                  <button type="button" id="cfg-route-add-btn">Add route</button>
+                </span>
               </div>
+            </div>
+            <div id="cfg-presets" class="preset-grid" role="group" aria-label="Routing presets"></div>
+            <div class="burst-guard-row">
+              <label class="burst-guard-label">
+                <span>5h burst guard (%)</span>
+                <input id="cfg-burstGuardPct" type="number" min="0" max="50" step="1" required />
+              </label>
+              <small id="cfg-burstGuardPct-hint" class="field-hint">
+                Automatically shift untagged routes to the next healthy provider when 5h quota drops to or below this threshold (0 disables).
+              </small>
             </div>
             <div id="cfg-routes" class="route-editor-list"></div>
           </section>

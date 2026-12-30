@@ -8,6 +8,9 @@ export const temp = resolve(root, '.temp')
 export const configPath = resolve(root, 'orchestrator.config.json')
 export const names = ['agy', 'claude', 'codex'] as const
 export const requiredRoutes = ['intake', 'plan', 'implement', 'review'] as const
+export const presetNames = ['efficiency', 'max_power', 'burst_saver'] as const
+export const presetSchema = z.enum(presetNames)
+export type PresetName = z.infer<typeof presetSchema>
 export const vendor = z.enum(names)
 export type Provider = z.infer<typeof vendor>
 export type RouteTarget = { provider: Provider; model?: string; effort?: string }
@@ -55,6 +58,7 @@ export const configSchema = z
     maxRevisions: z.int().nonnegative(),
     workerTimeoutMs: positive,
     controlTimeoutMs: positive,
+    burstGuardPct: z.int().min(0).max(50).default(10),
     fastPath: z.boolean(),
     confirmPlan: z.boolean().default(true),
     approveRisks: z.boolean(),
@@ -74,6 +78,7 @@ export const configSchema = z
   })
 export type Config = z.infer<typeof configSchema>
 export function config(file = configPath): Config {
+  if (file === configPath && !existsSync(file)) return defaultConfig('efficiency')
   return configSchema.parse(JSON.parse(readFileSync(file, 'utf8')))
 }
 export function saveConfig(input: unknown, file = configPath): Config {
@@ -123,6 +128,7 @@ export const submission = z.strictObject({
   workspace_path: text,
   fastPath: z.boolean().optional(),
   confirmPlan: z.boolean().optional(),
+  profile: presetSchema.optional(),
   provider: vendor.optional(),
   model: z.string().trim().optional(),
   effort: z.string().trim().optional(),
@@ -154,6 +160,188 @@ export const kinds = [
   'test_write',
   'script',
 ] as const
+export const allRouteKeys = ['intake', 'plan', 'review', 'fast', ...kinds] as const
+export type RouteKey = (typeof allRouteKeys)[number]
+export type RouteMeta = {
+  key: RouteKey
+  group: 'control' | 'architecture' | 'execution' | 'discovery'
+  label: string
+  hint: string
+}
+export const routeCatalog: readonly RouteMeta[] = [
+  { key: 'intake', group: 'control', label: 'Intake', hint: 'Read-only scope & JSON spec extraction (3m limit)' },
+  { key: 'plan', group: 'control', label: 'Plan', hint: 'Read-only DAG split, owned paths & contracts (3m limit)' },
+  { key: 'review', group: 'control', label: 'Review', hint: 'Cross-provider diff audit & test checks (3m limit)' },
+  { key: 'fast', group: 'control', label: 'Fast path', hint: 'Single-file simple edit skipping planning' },
+  { key: 'architecture', group: 'architecture', label: 'Architecture', hint: 'Core schemas, interfaces & high-impact design' },
+  { key: 'complex_debug', group: 'architecture', label: 'Complex debug', hint: 'Subtle races, state bugs & root-cause tracing' },
+  { key: 'refactor', group: 'architecture', label: 'Refactor', hint: 'Multi-file restructuring preserving behavior' },
+  { key: 'implement', group: 'execution', label: 'Implement', hint: 'Scoped feature code inside a planned DAG node' },
+  { key: 'bugfix', group: 'execution', label: 'Bugfix', hint: 'Targeted defect reproduction & localized patch' },
+  { key: 'test_write', group: 'execution', label: 'Test write', hint: 'Unit & integration tests against fixed contracts' },
+  { key: 'script', group: 'execution', label: 'Script', hint: 'CLI helpers, tooling & linear automation scripts' },
+  { key: 'research', group: 'discovery', label: 'Research', hint: 'Read-only codebase recon & dependency tracing' },
+  { key: 'large_context', group: 'discovery', label: 'Large context', hint: 'Wide-repo synthesis & large log ingestion' },
+  { key: 'frontend_ui', group: 'discovery', label: 'Frontend UI', hint: 'HTML/CSS/component layout & interaction work' },
+  { key: 'docs', group: 'discovery', label: 'Docs', hint: 'README, comments & specification prose updates' },
+] as const
+
+export type PresetSpec = {
+  id: PresetName
+  label: string
+  summary: string
+  burstGuardPct: number
+  providerDefaults: Record<Provider, { model: string; effort: string }>
+  routes: Record<RouteKey, string[]>
+}
+export const presets: Record<PresetName, PresetSpec> = {
+  efficiency: {
+    id: 'efficiency',
+    label: 'Efficiency',
+    summary: 'Balanced speed, accuracy & 5h burst quota (recommended default)',
+    burstGuardPct: 10,
+    providerDefaults: {
+      agy: { model: 'gemini-4-neon', effort: 'high' },
+      claude: { model: 'opus', effort: 'high' },
+      codex: { model: 'gpt-6.3-astra', effort: 'high' },
+    },
+    routes: {
+      intake: ['agy:gemini-helium@high', 'claude:sonnet@medium', 'codex:gpt-6.3-astra@low'],
+      plan: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-neon@high'],
+      review: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-neon@high'],
+      fast: ['codex:gpt-6.3-astra@medium', 'claude:sonnet@medium', 'agy:gemini-helium@high'],
+      architecture: ['claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-carbon@high'],
+      complex_debug: ['claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-carbon@high'],
+      refactor: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-neon@high'],
+      implement: ['codex:gpt-6.3-astra@high', 'claude:opus@high', 'agy:gemini-4-neon@high'],
+      bugfix: ['codex:gpt-6.3-astra@high', 'claude:opus@high', 'agy:gemini-4-neon@high'],
+      test_write: ['codex:gpt-6.3-astra@medium', 'claude:sonnet@medium', 'agy:gemini-helium@high'],
+      script: ['codex:gpt-6.3-astra@medium', 'claude:sonnet@medium', 'agy:gemini-helium@medium'],
+      research: ['agy:gemini-4-neon@medium', 'claude:sonnet@medium', 'codex:gpt-6.3-astra@medium'],
+      large_context: ['agy:gemini-4-neon@high', 'claude:opus@high', 'codex:gpt-6.3-astra@high'],
+      frontend_ui: ['agy:gemini-4-neon@high', 'claude:opus@high', 'codex:gpt-6.3-astra@high'],
+      docs: ['agy:gemini-helium@medium', 'claude:sonnet@low', 'codex:gpt-6.2-sol@low'],
+    },
+  },
+  max_power: {
+    id: 'max_power',
+    label: 'Max Power',
+    summary: 'Flagship models & deep reasoning for toughest tasks (higher 5h burn)',
+    burstGuardPct: 0,
+    providerDefaults: {
+      agy: { model: 'gemini-4-neon', effort: 'xhigh' },
+      claude: { model: 'opus', effort: 'xhigh' },
+      codex: { model: 'gpt-6.3-astra', effort: 'xhigh' },
+    },
+    routes: {
+      intake: ['agy:gemini-4-neon@medium', 'claude:opus@medium', 'codex:gpt-6.3-astra@medium'],
+      plan: ['claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-neon@high'],
+      review: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-neon@high'],
+      fast: ['codex:gpt-6.3-astra@high', 'claude:opus@high', 'agy:gemini-4-neon@high'],
+      architecture: ['claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-carbon@high'],
+      complex_debug: ['claude:fable@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-carbon@high'],
+      refactor: ['claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh', 'agy:gemini-4-neon@xhigh'],
+      implement: ['codex:gpt-6.3-astra@xhigh', 'claude:opus@xhigh', 'agy:gemini-4-neon@xhigh'],
+      bugfix: ['codex:gpt-6.3-astra@xhigh', 'claude:opus@xhigh', 'agy:gemini-4-neon@xhigh'],
+      test_write: ['codex:gpt-6.3-astra@high', 'claude:opus@high', 'agy:gemini-4-neon@high'],
+      script: ['codex:gpt-6.3-astra@high', 'claude:opus@medium', 'agy:gemini-4-neon@high'],
+      research: ['agy:gemini-4-neon@high', 'claude:opus@high', 'codex:gpt-6.3-astra@high'],
+      large_context: ['agy:gemini-4-neon@xhigh', 'claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh'],
+      frontend_ui: ['agy:gemini-4-neon@xhigh', 'claude:opus@xhigh', 'codex:gpt-6.3-astra@xhigh'],
+      docs: ['agy:gemini-4-neon@medium', 'claude:opus@medium', 'codex:gpt-6.3-astra@medium'],
+    },
+  },
+  burst_saver: {
+    id: 'burst_saver',
+    label: 'Burst Saver',
+    summary: 'Conserves 5h rolling windows with faster tiers & early burst guard',
+    burstGuardPct: 20,
+    providerDefaults: {
+      agy: { model: 'gemini-helium', effort: 'high' },
+      claude: { model: 'sonnet', effort: 'medium' },
+      codex: { model: 'gpt-6.3-astra', effort: 'medium' },
+    },
+    routes: {
+      intake: ['agy:gemini-helium@medium', 'claude:sonnet@low', 'codex:gpt-6.3-astra@low'],
+      plan: ['claude:opus@high', 'codex:gpt-6.3-astra@medium', 'agy:gemini-4-neon@medium'],
+      review: ['claude:sonnet@high', 'codex:gpt-6.3-astra@medium', 'agy:gemini-4-neon@medium'],
+      fast: ['codex:gpt-6.3-astra@low', 'claude:sonnet@low', 'agy:gemini-helium@medium'],
+      architecture: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-neon@high'],
+      complex_debug: ['claude:opus@high', 'codex:gpt-6.3-astra@high', 'agy:gemini-4-carbon@high'],
+      refactor: ['claude:sonnet@high', 'codex:gpt-6.3-astra@medium', 'agy:gemini-4-neon@medium'],
+      implement: ['codex:gpt-6.3-astra@medium', 'claude:sonnet@medium', 'agy:gemini-helium@high'],
+      bugfix: ['codex:gpt-6.3-astra@medium', 'claude:sonnet@high', 'agy:gemini-4-neon@medium'],
+      test_write: ['codex:gpt-6.3-astra@low', 'claude:sonnet@low', 'agy:gemini-helium@medium'],
+      script: ['codex:gpt-6.3-astra@low', 'claude:sonnet@low', 'agy:gemini-helium@low'],
+      research: ['agy:gemini-helium@high', 'claude:sonnet@low', 'codex:gpt-6.3-astra@low'],
+      large_context: ['agy:gemini-4-neon@medium', 'claude:sonnet@medium', 'codex:gpt-6.3-astra@medium'],
+      frontend_ui: ['agy:gemini-4-neon@medium', 'claude:sonnet@high', 'codex:gpt-6.3-astra@medium'],
+      docs: ['agy:gemini-helium@low', 'claude:sonnet@low', 'codex:gpt-6.2-sol@low'],
+    },
+  },
+}
+
+function cloneRoutes(routes: Record<RouteKey, string[]>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(routes).map(([k, arr]) => [k, [...arr]]))
+}
+export function defaultConfig(preset: PresetName = 'efficiency'): Config {
+  const p = presets[preset]
+  return {
+    port: 4789,
+    maxWorkers: 3,
+    maxFailures: 2,
+    maxHandoffs: 2,
+    maxRevisions: 2,
+    workerTimeoutMs: 1200000,
+    controlTimeoutMs: 180000,
+    burstGuardPct: p.burstGuardPct,
+    fastPath: true,
+    confirmPlan: true,
+    approveRisks: true,
+    crossReview: true,
+    worktrees: true,
+    autoMerge: false,
+    allowFullAuto: false,
+    permission: 'workspace_write',
+    routes: cloneRoutes(p.routes),
+    providers: {
+      agy: { enabled: true, command: 'agy', ...p.providerDefaults.agy, allowApiKey: false },
+      claude: { enabled: true, command: 'claude', ...p.providerDefaults.claude, allowApiKey: false },
+      codex: { enabled: true, command: 'codex', ...p.providerDefaults.codex, allowApiKey: false },
+    },
+  }
+}
+export function applyPreset(cfg: Config, name: PresetName): Config {
+  const p = presets[name]
+  return {
+    ...cfg,
+    burstGuardPct: p.burstGuardPct,
+    routes: cloneRoutes(p.routes),
+    providers: {
+      agy: { ...cfg.providers.agy, ...p.providerDefaults.agy },
+      claude: { ...cfg.providers.claude, ...p.providerDefaults.claude },
+      codex: { ...cfg.providers.codex, ...p.providerDefaults.codex },
+    },
+  }
+}
+export function detectPreset(cfg: Config): PresetName | 'custom' {
+  for (const name of presetNames) {
+    const p = presets[name]
+    if (cfg.burstGuardPct !== p.burstGuardPct) continue
+    if (names.some((v) => cfg.providers[v].model !== p.providerDefaults[v].model || cfg.providers[v].effort !== p.providerDefaults[v].effort))
+      continue
+    const keys = Object.keys(cfg.routes)
+    const pKeys = Object.keys(p.routes) as RouteKey[]
+    if (keys.length !== pKeys.length) continue
+    const match = pKeys.every((k) => {
+      const a = cfg.routes[k]
+      const b = p.routes[k]
+      return Array.isArray(a) && a.length === b.length && a.every((item, i) => item === b[i])
+    })
+    if (match) return name
+  }
+  return 'custom'
+}
 const node = z.strictObject({
   id: text.regex(/^[a-zA-Z0-9_-]{1,48}$/),
   goal: text,
@@ -242,6 +430,7 @@ export type Task = Node & {
   status: 'pending' | 'running' | 'done' | 'cooldown' | 'aborted'
   handoffs: number
   cwd: string
+  fast?: boolean
   model?: string
   effort?: string
   assignedBy?: 'user' | 'planner' | 'route'

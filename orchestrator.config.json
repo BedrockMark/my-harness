@@ -4,29 +4,115 @@
   "maxFailures": 2,
   "maxHandoffs": 2,
   "maxRevisions": 2,
-  "controlTimeoutMs": 180000,
   "workerTimeoutMs": 1200000,
+  "controlTimeoutMs": 180000,
+  "burstGuardPct": 10,
   "fastPath": true,
   "confirmPlan": true,
   "approveRisks": true,
-  "worktrees": true,
   "crossReview": true,
-  "autoMerge": false,
+  "worktrees": true,
+  "autoMerge": true,
   "allowFullAuto": false,
   "permission": "workspace_write",
   "routes": {
-    "intake": ["agy:gemini-4-carbon@high", "claude", "codex"],
-    "plan": ["claude", "codex", "agy"],
-    "implement": ["codex", "claude", "agy"],
-    "review": ["claude", "codex", "agy"],
-    "research": ["agy", "claude", "codex"],
-    "large_context": ["agy", "claude", "codex"],
-    "frontend_ui": ["agy", "claude", "codex"],
-    "docs": ["agy:gemini-helium@high", "claude", "codex"]
+    "intake": [
+      "agy:gemini-helium@high",
+      "claude:sonnet@medium",
+      "codex:gpt-6.3-astra@low"
+    ],
+    "plan": [
+      "claude:opus@high",
+      "codex:gpt-6.3-astra@high",
+      "agy:gemini-4-neon@high"
+    ],
+    "review": [
+      "claude:opus@high",
+      "codex:gpt-6.3-astra@high",
+      "agy:gemini-4-neon@high"
+    ],
+    "fast": [
+      "codex:gpt-6.3-astra@medium",
+      "claude:sonnet@medium",
+      "agy:gemini-helium@high"
+    ],
+    "architecture": [
+      "claude:opus@xhigh",
+      "codex:gpt-6.3-astra@xhigh",
+      "agy:gemini-4-carbon@high"
+    ],
+    "complex_debug": [
+      "claude:opus@xhigh",
+      "codex:gpt-6.3-astra@xhigh",
+      "agy:gemini-4-carbon@high"
+    ],
+    "refactor": [
+      "claude:opus@high",
+      "codex:gpt-6.3-astra@high",
+      "agy:gemini-4-neon@high"
+    ],
+    "implement": [
+      "codex:gpt-6.3-astra@high",
+      "claude:opus@high",
+      "agy:gemini-4-neon@high"
+    ],
+    "bugfix": [
+      "codex:gpt-6.3-astra@high",
+      "claude:opus@high",
+      "agy:gemini-4-neon@high"
+    ],
+    "test_write": [
+      "codex:gpt-6.3-astra@medium",
+      "claude:sonnet@medium",
+      "agy:gemini-helium@high"
+    ],
+    "script": [
+      "codex:gpt-6.3-astra@medium",
+      "claude:sonnet@medium",
+      "agy:gemini-helium@medium"
+    ],
+    "research": [
+      "agy:gemini-4-neon@medium",
+      "claude:sonnet@medium",
+      "codex:gpt-6.3-astra@medium"
+    ],
+    "large_context": [
+      "agy:gemini-4-neon@high",
+      "claude:opus@high",
+      "codex:gpt-6.3-astra@high"
+    ],
+    "frontend_ui": [
+      "agy:gemini-4-neon@high",
+      "claude:opus@high",
+      "codex:gpt-6.3-astra@high"
+    ],
+    "docs": [
+      "agy:gemini-helium@medium",
+      "claude:sonnet@low",
+      "codex:gpt-6.2-sol@low"
+    ]
   },
   "providers": {
-    "agy": { "enabled": true, "command": "agy", "model": "gemini-4-neon", "effort": "xhigh", "allowApiKey": false },
-    "claude": { "enabled": true, "command": "claude", "model": "opus", "effort": "xhigh", "allowApiKey": false },
-    "codex": { "enabled": true, "command": "codex", "model": "gpt-6.3-astra", "effort": "xhigh", "allowApiKey": false }
+    "agy": {
+      "enabled": true,
+      "command": "agy",
+      "model": "gemini-4-neon",
+      "effort": "high",
+      "allowApiKey": false
+    },
+    "claude": {
+      "enabled": true,
+      "command": "claude",
+      "model": "opus",
+      "effort": "high",
+      "allowApiKey": false
+    },
+    "codex": {
+      "enabled": true,
+      "command": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "allowApiKey": false
+    }
   }
 }

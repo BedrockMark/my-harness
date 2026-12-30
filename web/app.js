@@ -28,6 +28,14 @@ const pill = (s, label = s) => '<span class="pill ' + html(s) + '">' + dot(s) + 
 const providerBadge = (p) =>
   '<span class="provider-badge ' + html(p || 'auto') + '">' + html(p || 'auto') + '</span>'
 const defaultEfforts = ['low', 'medium', 'high', 'xhigh', 'max']
+const restrictedEfforts = new Set(['ultra', 'persistent'])
+const quotaFallbackTtlMs = 900_000
+const routeGroupOrder = [
+  { id: 'control', label: 'Control & Fast Path' },
+  { id: 'architecture', label: 'Architecture & Deep Debugging' },
+  { id: 'execution', label: 'Implementation & Verification' },
+  { id: 'discovery', label: 'Discovery, Context & UI/Docs' },
+]
 const routeEntryRe = /^(agy|claude|codex)(?::([^@]+?))?(?:@([a-zA-Z0-9_-]+))?$/
 function parseRouteEntry(entry) {
   const m = routeEntryRe.exec(String(entry ?? '').trim())
@@ -57,15 +65,134 @@ function modelDisplayName(p, modelId) {
   const opt = findModelOption(p, m)
   return opt ? opt.label : m
 }
-function effortsForModel(p, modelId) {
+function effortsForModel(p, modelId, allowRestricted = false) {
   const effective = String(modelId ?? '').trim()
+  const filter = (list) => (allowRestricted ? list : list.filter((x) => !restrictedEfforts.has(x)))
   if (!effective) return defaultEfforts
   const opt = findModelOption(p, effective)
   if (opt) {
-    if (Array.isArray(opt.efforts)) return opt.efforts
+    if (Array.isArray(opt.efforts)) return filter(opt.efforts)
     return p === 'agy' ? [] : defaultEfforts
   }
   return defaultEfforts
+}
+function activeQuotaWindow(w, updated = 0, now = Date.now()) {
+  if (!w || !Number.isFinite(w.remaining)) return null
+  if (w.resetAt) return w.resetAt > now ? w : null
+  return updated > 0 && now - updated < quotaFallbackTtlMs ? w : null
+}
+function effectiveCooldownUntil(h, now = Date.now()) {
+  if (!h) return 0
+  let until = h.cooldown_until || 0
+  const updated = h.quota?.updated || 0
+  for (const w of [activeQuotaWindow(h.quota?.fiveHour, updated, now), activeQuotaWindow(h.quota?.weekly, updated, now)]) {
+    if (w && w.remaining <= 0) until = Math.max(until, w.resetAt || updated + quotaFallbackTtlMs)
+  }
+  return until
+}
+function isBurstLow(h, thresholdPct, now = Date.now()) {
+  if (!thresholdPct || thresholdPct <= 0 || !h?.quota) return false
+  const fh = activeQuotaWindow(h.quota.fiveHour, h.quota.updated, now)
+  return !!fh && fh.remaining > 0 && fh.remaining <= thresholdPct
+}
+function resolveEffectiveModelEffort(cfgObj, p, explicitModel, explicitEffort) {
+  const def = cfgObj?.providers?.[p] ?? { model: '', effort: '' }
+  const m = String(explicitModel ?? '').trim()
+  const e = String(explicitEffort ?? '').trim()
+  const model = m || def.model || ''
+  const opt = findModelOption(p, model)
+  let effort = ''
+  if (e) effort = e
+  else if (!m || m === def.model) {
+    if (def.effort && (!opt?.efforts?.length || opt.efforts.includes(def.effort))) effort = def.effort
+    else effort = opt?.defaultEffort || ''
+  } else {
+    effort = opt?.defaultEffort || ''
+  }
+  return { model, effort }
+}
+function previewDraftRoute(cfgObj, routeKey, avoidProvider = '') {
+  const entries = (cfgObj?.routes?.[routeKey] ?? []).map((s) => ({ ...parseRouteEntry(s), reason: 'route:' + routeKey }))
+  if (!entries.length) return null
+  const ordered = [...entries]
+  if (avoidProvider && cfgObj?.crossReview) {
+    ordered.sort((a, b) => Number(a.provider === avoidProvider) - Number(b.provider === avoidProvider))
+    if (ordered[0]?.provider !== avoidProvider && ordered.some((c) => c.provider === avoidProvider)) {
+      ordered[0] = { ...ordered[0], reason: 'cross_review' }
+    }
+  }
+  const now = Date.now()
+  const enabled = ordered.filter((c) => cfgObj?.providers?.[c.provider]?.enabled !== false)
+  const available = enabled.filter((c) => status?.health?.[c.provider]?.available)
+  const ready = available.filter((c) => effectiveCooldownUntil(status?.health?.[c.provider], now) <= now)
+  let chosen = ready[0] ?? available[0] ?? enabled[0] ?? ordered[0]
+  const threshold = Number(cfgObj?.burstGuardPct ?? 0)
+  if (ready.length > 1 && threshold > 0 && isBurstLow(status?.health?.[ready[0].provider], threshold, now)) {
+    const alt = ready.find((c) => !isBurstLow(status?.health?.[c.provider], threshold, now))
+    if (alt) chosen = { ...alt, reason: 'burst_guard' }
+  }
+  const h = status?.health?.[chosen.provider]
+  const cooldownUntil = effectiveCooldownUntil(h, now)
+  const cooling = cooldownUntil > now
+  const { model, effort } = resolveEffectiveModelEffort(cfgObj, chosen.provider, chosen.model, chosen.effort)
+  return {
+    provider: chosen.provider,
+    model,
+    effort,
+    reason: chosen.reason,
+    available: !!h?.available && cfgObj?.providers?.[chosen.provider]?.enabled !== false,
+    cooling,
+    cooldownUntil,
+  }
+}
+function cloneRoutesObj(routesObj) {
+  return Object.fromEntries(Object.entries(routesObj || {}).map(([k, arr]) => [k, [...arr]]))
+}
+function detectDraftPreset(cfgObj) {
+  const presetsMap = configMeta.presets || status?.presets || {}
+  for (const [name, p] of Object.entries(presetsMap)) {
+    if (Number(cfgObj?.burstGuardPct) !== Number(p.burstGuardPct)) continue
+    const pNames = Object.keys(p.providerDefaults || {})
+    if (
+      pNames.some(
+        (v) =>
+          cfgObj?.providers?.[v]?.model !== p.providerDefaults[v].model ||
+          cfgObj?.providers?.[v]?.effort !== p.providerDefaults[v].effort,
+      )
+    )
+      continue
+    const aKeys = Object.keys(cfgObj?.routes || {})
+    const bKeys = Object.keys(p.routes || {})
+    if (aKeys.length !== bKeys.length) continue
+    const match = bKeys.every((k) => {
+      const a = cfgObj.routes[k]
+      const b = p.routes[k]
+      return Array.isArray(a) && a.length === b.length && a.every((item, i) => item === b[i])
+    })
+    if (match) return name
+  }
+  return 'custom'
+}
+function effectiveRunConfig(profileName) {
+  if (!status?.routes) return null
+  const base = {
+    burstGuardPct: status.burstGuardPct ?? 10,
+    crossReview: status.crossReview,
+    providers: status.providers ?? {},
+    routes: status.routes ?? {},
+  }
+  const p = profileName ? status?.presets?.[profileName] : null
+  if (!p) return base
+  return {
+    ...base,
+    burstGuardPct: p.burstGuardPct,
+    routes: p.routes,
+    providers: {
+      agy: { ...(base.providers.agy ?? {}), ...p.providerDefaults.agy },
+      claude: { ...(base.providers.claude ?? {}), ...p.providerDefaults.claude },
+      codex: { ...(base.providers.codex ?? {}), ...p.providerDefaults.codex },
+    },
+  }
 }
 function modelOptionsHtml(p, currentModel, defaultLabel = 'CLI default') {
   const m = String(currentModel ?? '').trim()
@@ -122,6 +249,7 @@ function reasonLabel(reason) {
   if (reason === 'run') return 'Run preference'
   if (reason === 'planner') return 'Planner choice'
   if (reason === 'cross_review') return 'Cross-review'
+  if (reason === 'burst_guard') return '5h burst guard'
   if (reason === 'resume') return 'Resumed'
   if (reason === 'handoff') return 'Handoff'
   if (reason.startsWith('route:')) return 'Route · ' + reason.slice(6)
@@ -182,8 +310,17 @@ let selected = '',
   lastLogEntry = null,
   configSaved = null,
   configDraft = null,
-  configMeta = { activePort: 0, restartRequired: false, canRestart: false, kinds: [], providers: ['agy', 'claude', 'codex'] },
-  configDirty = false
+  configMeta = {
+    activePort: 0,
+    restartRequired: false,
+    canRestart: false,
+    kinds: [],
+    providers: ['agy', 'claude', 'codex'],
+    presets: {},
+    routeCatalog: [],
+  },
+  configDirty = false,
+  lastPresetUsed = 'efficiency'
 
 const coreRoutes = ['intake', 'plan', 'implement', 'review']
 const clone = (v) => JSON.parse(JSON.stringify(v))
@@ -401,8 +538,8 @@ function health() {
   $('health').innerHTML = Object.entries(status.health)
     .map(([p, h]) => {
       const cfg = status.providers?.[p]
-      const cooling = h.cooldown_until > Date.now()
-      const hasQuota = h.available && !cooling && !!(h.quota?.fiveHour || h.quota?.weekly)
+      const cooling = effectiveCooldownUntil(h) > Date.now()
+      const hasQuota = h.available && !!(h.quota?.fiveHour || h.quota?.weekly)
       return (
         '<div class="provider">' +
         dot(!h.available ? 'offline' : cooling ? 'cooldown' : 'ready') +
@@ -419,18 +556,13 @@ function health() {
             ? '<span class="provider-model">' + html(cfg.effort) + '</span>'
             : '') +
         (cfg?.allowApiKey ? '<span class="provider-api" title="API key fallback enabled">API</span>' : '') +
+        (cooling ? '<small>' + countdown(effectiveCooldownUntil(h)) + ' left</small>' : !hasQuota ? '<small>' + (!h.available ? 'Unavailable' : html(h.detail)) + '</small>' : '') +
         (hasQuota
           ? '<div class="provider-quotas">' +
             quotaBar('5h', '5h window', h.quota.fiveHour) +
             quotaBar('7d', 'Weekly window', h.quota.weekly) +
             '</div>'
-          : '<small>' +
-            (!h.available
-              ? 'Unavailable'
-              : cooling
-                ? countdown(h.cooldown_until) + ' left'
-                : html(h.detail)) +
-            '</small>') +
+          : '') +
         (cooling ? button('clear', 'Clear', p) : '') +
         (!h.available ? '<small class="reason">' + html(h.detail) + '</small>' : '') +
         '</div>'
@@ -1260,12 +1392,20 @@ function syncRunModelControls(initModel, initEffort) {
   }
   row.hidden = false
   const defCfg = status?.providers?.[p] ?? { model: '', effort: '' }
+  const wasCustom = initModel === undefined && $('run-model').value === '__custom__'
+  const typedCustom = wasCustom ? $('run-model-custom').value : ''
   const curModel = initModel !== undefined ? initModel : readModelValue($('run-model'), $('run-model-custom'))
   const curEffort = initEffort !== undefined ? initEffort : $('run-effort').value
   const defModelLabel = defCfg.model ? 'Default (' + modelDisplayName(p, defCfg.model) + ')' : 'CLI default'
-  $('run-model').innerHTML = modelOptionsHtml(p, curModel, defModelLabel)
-  $('run-model-custom').hidden = true
-  $('run-model-custom').value = ''
+  $('run-model').innerHTML = modelOptionsHtml(p, wasCustom ? '' : curModel, defModelLabel)
+  if (wasCustom) {
+    $('run-model').value = '__custom__'
+    $('run-model-custom').hidden = false
+    $('run-model-custom').value = typedCustom
+  } else {
+    $('run-model-custom').hidden = true
+    $('run-model-custom').value = ''
+  }
   const effModel = curModel || defCfg.model || ''
   const defEffLabel = !curModel && defCfg.effort ? 'Default (' + defCfg.effort + ')' : 'Model default'
   const effRes = effortOptionsHtml(p, effModel, curEffort, defEffLabel)
@@ -1382,6 +1522,7 @@ function renderConfigProviders() {
     .map((p) => {
       const cfg = configDraft.providers[p]
       const catalog = providerModels(p)
+      const q = status?.health?.[p]?.quota
       const effOpts = effortOptionsHtml(p, cfg.model, cfg.effort, 'CLI default')
       return (
         '<div class="provider-cfg-card' +
@@ -1398,7 +1539,14 @@ function renderConfigProviders() {
         html(p) +
         '">' +
         providerConfigStatusHtml(p, cfg.enabled) +
-        '</span></div><div class="provider-cfg-fields"><label>CLI command<input type="text" class="mono-input" spellcheck="false" required data-cfg-pfield="command" value="' +
+        '</span></div>' +
+        (q
+          ? '<div class="provider-cfg-quotas">' +
+            quotaBar('5h', '5h window', q.fiveHour) +
+            quotaBar('7d', 'Weekly window', q.weekly) +
+            '</div>'
+          : '') +
+        '<div class="provider-cfg-fields"><label>CLI command<input type="text" class="mono-input" spellcheck="false" required data-cfg-pfield="command" value="' +
         html(cfg.command) +
         '" /></label><label>Default model<select data-cfg-pmodel="1">' +
         modelOptionsHtml(p, cfg.model, 'CLI default') +
@@ -1414,96 +1562,205 @@ function renderConfigProviders() {
     .join('')
 }
 
-function renderConfigRoutes() {
-  if (!configDraft) return
-  const allProviders = configMeta.providers?.length ? configMeta.providers : ['agy', 'claude', 'codex']
-  const customKeys = Object.keys(configDraft.routes)
-    .filter((k) => !coreRoutes.includes(k))
-    .sort()
-  const orderedKeys = [...coreRoutes.filter((k) => configDraft.routes[k]), ...customKeys]
-
-  $('cfg-routes').innerHTML = orderedKeys
-    .map((key) => {
-      const list = configDraft.routes[key] || []
-      const parsedList = list.map(parseRouteEntry)
-      const isCore = coreRoutes.includes(key)
-      const usedProviders = new Set(parsedList.map((x) => x.provider))
-      const missing = allProviders.filter((p) => !usedProviders.has(p))
+function renderConfigPresets() {
+  const active = detectDraftPreset(configDraft)
+  if (active !== 'custom') lastPresetUsed = active
+  const badge = $('cfg-preset-badge')
+  if (badge) {
+    badge.textContent = active === 'custom' ? 'Custom' : configMeta.presets?.[active]?.label || active
+    badge.className = 'pill ' + (active === 'custom' ? 'waiting' : 'ready')
+  }
+  const presetsObj = configMeta.presets || status?.presets || {}
+  const order = ['efficiency', 'max_power', 'burst_saver'].filter((k) => presetsObj[k])
+  $('cfg-presets').innerHTML = order
+    .map((id) => {
+      const p = presetsObj[id]
+      const isActive = active === id
       return (
-        '<div class="route-editor-row" data-route-key="' +
-        html(key) +
-        '"><div class="route-key-col"><code>' +
-        html(key) +
-        '</code><span class="route-kind-tag">' +
-        (isCore ? 'Core' : 'Override') +
-        '</span></div><div class="route-chain">' +
-        parsedList
-          .map((item, idx) => {
-            const p = item.provider
-            const sub = [item.model ? modelDisplayName(p, item.model) : '', item.effort || '']
-              .filter(Boolean)
-              .join(' · ')
-            return (
-              '<span class="route-chip ' +
-              html(p) +
-              '">' +
-              '<button type="button" class="route-icon-btn" data-route-move="-1" data-route-idx="' +
-              idx +
-              '" title="Move earlier"' +
-              (idx === 0 ? ' disabled' : '') +
-              '>←</button><span class="route-chip-name">' +
-              html(p) +
-              '</span>' +
-              (sub ? '<span class="route-chip-sub" title="Route-specific model/effort override">' + html(sub) + '</span>' : '') +
-              '<button type="button" class="route-icon-btn" data-route-edit="' +
-              idx +
-              '" title="Set route model &amp; effort override">⚙</button>' +
-              '<button type="button" class="route-icon-btn" data-route-move="1" data-route-idx="' +
-              idx +
-              '" title="Move later"' +
-              (idx === parsedList.length - 1 ? ' disabled' : '') +
-              '>→</button><button type="button" class="route-icon-btn route-rm-btn" data-route-remove="' +
-              idx +
-              '" title="Remove from route"' +
-              (parsedList.length <= 1 ? ' disabled' : '') +
-              '>×</button></span>'
-            )
-          })
-          .join('<span class="route-arrow" aria-hidden="true">→</span>') +
-        (missing.length
-          ? '<span class="route-add-group">' +
-            missing
-              .map(
-                (p) =>
-                  '<button type="button" class="route-add-chip" data-route-add="' +
-                  html(p) +
-                  '">+ ' +
-                  html(p) +
-                  '</button>',
-              )
-              .join('') +
-            '</span>'
-          : '') +
-        '</div>' +
-        (!isCore ? '<button type="button" class="ghost-btn route-del-btn" data-route-delete="1">Remove</button>' : '') +
-        '</div>'
+        '<button type="button" class="preset-card' +
+        (isActive ? ' is-active' : '') +
+        '" data-preset-apply="' +
+        html(id) +
+        '"><div class="preset-card-head"><strong>' +
+        html(p.label) +
+        '</strong><span class="preset-card-meta">' +
+        (p.burstGuardPct > 0 ? 'Guard ≤' + p.burstGuardPct + '%' : 'Guard off') +
+        '</span></div><small>' +
+        html(p.summary) +
+        '</small></button>'
       )
     })
     .join('')
+}
 
-  const availableKinds = (configMeta.kinds || []).filter((k) => !configDraft.routes[k])
+function renderConfigRoutes() {
+  if (!configDraft) return
+  renderConfigPresets()
+  const allProviders = configMeta.providers?.length ? configMeta.providers : ['agy', 'claude', 'codex']
+  const catalog = configMeta.routeCatalog?.length ? configMeta.routeCatalog : status?.routeCatalog || []
+  const metaByKey = new Map(catalog.map((m) => [m.key, m]))
+  const presetsObj = configMeta.presets || status?.presets || {}
+  const activePreset = detectDraftPreset(configDraft)
+  const basePreset = presetsObj[activePreset !== 'custom' ? activePreset : lastPresetUsed] ?? presetsObj.efficiency
+  const implLive = configDraft.routes.implement ? previewDraftRoute(configDraft, 'implement') : null
+
+  const renderRow = (key) => {
+    const list = configDraft.routes[key] || []
+    const parsedList = list.map(parseRouteEntry)
+    const isCore = coreRoutes.includes(key)
+    const meta = metaByKey.get(key)
+    const usedProviders = new Set(parsedList.map((x) => x.provider))
+    const missing = allProviders.filter((p) => !usedProviders.has(p))
+    const live = previewDraftRoute(configDraft, key, key === 'review' ? implLive?.provider || '' : '')
+    const baseChain = basePreset?.routes?.[key]
+    const differsFromPreset = Array.isArray(baseChain) && (baseChain.length !== list.length || baseChain.some((x, i) => x !== list[i]))
+    const shifted = live && (live.reason === 'burst_guard' || live.reason === 'cross_review' || live.cooling || live.provider !== parsedList[0]?.provider)
+    const liveLabel = live
+      ? (!live.available ? 'Offline: ' : live.cooling ? 'Cooling: ' : live.reason === 'burst_guard' ? '5h guard → ' : live.reason === 'cross_review' ? 'Cross → ' : 'Active → ') +
+        formatResolvedSummary(live.provider, live.model, live.effort)
+      : 'No route'
+    const rankLabels = ['1st', '2nd', '3rd']
+
+    return (
+      '<div class="route-matrix-row" data-route-key="' +
+      html(key) +
+      '"><div class="route-row-top"><div class="route-row-title"><code>' +
+      html(key) +
+      '</code>' +
+      (meta?.hint ? '<span class="route-row-hint">' + html(meta.hint) + '</span>' : '') +
+      '</div><div class="route-row-actions">' +
+      '<span class="route-live-pill' +
+      (!live?.available ? ' is-offline' : shifted ? ' is-shifted' : '') +
+      '" title="' +
+      html(live ? reasonLabel(live.reason) : '') +
+      '">' +
+      html(liveLabel) +
+      '</span>' +
+      (differsFromPreset ? '<button type="button" class="ghost-btn route-row-reset" data-route-reset="1" title="Reset this route to preset">↺ Reset</button>' : '') +
+      (!isCore ? '<button type="button" class="ghost-btn route-del-btn route-row-reset" data-route-delete="1">Remove</button>' : '') +
+      '</div></div><div class="route-slots">' +
+      parsedList
+        .map((item, idx) => {
+          const p = item.provider
+          const def = configDraft.providers[p] ?? { model: '', effort: '' }
+          const effModel = item.model || def.model || ''
+          const defModelLabel = def.model ? 'Default (' + modelDisplayName(p, def.model) + ')' : 'CLI default'
+          const defEffLabel = (!item.model || item.model === def.model) && def.effort ? 'Default (' + def.effort + ')' : 'Model default'
+          const effRes = effortOptionsHtml(p, effModel, item.effort, defEffLabel)
+          const effTier = item.effort || ((!item.model || item.model === def.model) ? def.effort : '')
+          const isActiveSlot = live && live.provider === p && live.available && !live.cooling
+          return (
+            '<div class="route-slot ' +
+            html(p) +
+            (isActiveSlot ? ' is-active-slot' : '') +
+            '" data-slot-idx="' +
+            idx +
+            '"><div class="route-slot-head"><div class="route-slot-left"><span class="route-rank">' +
+            (rankLabels[idx] || idx + 1) +
+            '</span>' +
+            providerBadge(p) +
+            '</div><div class="route-slot-btns">' +
+            '<button type="button" class="route-icon-btn" data-route-move="-1" data-route-idx="' +
+            idx +
+            '" title="Move earlier"' +
+            (idx === 0 ? ' disabled' : '') +
+            '>←</button>' +
+            '<button type="button" class="route-icon-btn" data-route-move="1" data-route-idx="' +
+            idx +
+            '" title="Move later"' +
+            (idx === parsedList.length - 1 ? ' disabled' : '') +
+            '>→</button>' +
+            '<button type="button" class="route-icon-btn route-rm-btn" data-route-remove="' +
+            idx +
+            '" title="Remove from route"' +
+            (parsedList.length <= 1 ? ' disabled' : '') +
+            '>×</button></div></div>' +
+            '<div class="route-slot-controls">' +
+            '<div><select aria-label="Model for ' +
+            html(key + ' ' + p) +
+            '" data-slot-model="' +
+            idx +
+            '">' +
+            modelOptionsHtml(p, item.model, defModelLabel) +
+            '</select><input type="text" class="mono-input custom-model-input" spellcheck="false" placeholder="Custom model ID" data-slot-model-custom="' +
+            idx +
+            '" hidden /></div>' +
+            '<select aria-label="Effort for ' +
+            html(key + ' ' + p) +
+            '" data-slot-effort="' +
+            idx +
+            '" data-effort-tier="' +
+            html(effTier) +
+            '"' +
+            (effRes.disabled ? ' disabled' : '') +
+            '>' +
+            effRes.html +
+            '</select></div></div>'
+          )
+        })
+        .join('') +
+      '</div>' +
+      (missing.length
+        ? '<div class="route-slot-add-row">' +
+          missing
+            .map(
+              (p) =>
+                '<button type="button" class="route-add-chip" data-route-add="' +
+                html(p) +
+                '">+ ' +
+                html(p) +
+                '</button>',
+            )
+            .join('') +
+          '</div>'
+        : '') +
+      '</div>'
+    )
+  }
+
+  const placed = new Set()
+  const sections = []
+  for (const grp of routeGroupOrder) {
+    const keys = catalog.filter((m) => m.group === grp.id && configDraft.routes[m.key]).map((m) => m.key)
+    if (!keys.length) continue
+    keys.forEach((k) => placed.add(k))
+    sections.push(
+      '<div class="route-group"><div class="route-group-head">' +
+        html(grp.label) +
+        '</div>' +
+        keys.map(renderRow).join('') +
+        '</div>',
+    )
+  }
+  const extras = Object.keys(configDraft.routes)
+    .filter((k) => !placed.has(k))
+    .sort()
+  if (extras.length) {
+    sections.push(
+      '<div class="route-group"><div class="route-group-head">Custom routes</div>' +
+        extras.map(renderRow).join('') +
+        '</div>',
+    )
+  }
+  $('cfg-routes').innerHTML = sections.join('')
+
+  const allPossibleKeys = ['fast', ...(configMeta.kinds || [])]
+  const availableKinds = [...new Set(allPossibleKeys)].filter((k) => !configDraft.routes[k])
+  const wrap = $('cfg-route-add-wrap')
   const selectEl = $('cfg-route-kind')
+  if (wrap) wrap.hidden = !availableKinds.length
   selectEl.innerHTML = availableKinds.length
     ? availableKinds.map((k) => '<option value="' + html(k) + '">' + html(k) + '</option>').join('')
-    : '<option value="">All task kinds configured</option>'
+    : ''
   selectEl.disabled = !availableKinds.length
   $('cfg-route-add-btn').disabled = !availableKinds.length
 }
 
 function renderConfigView() {
   if (!configDraft) return
-  for (const key of ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs']) {
-    $('cfg-' + key).value = String(configDraft[key])
+  for (const key of ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs', 'burstGuardPct']) {
+    const el = $('cfg-' + key)
+    if (el) el.value = String(configDraft[key] ?? (key === 'burstGuardPct' ? 10 : ''))
   }
   for (const key of ['fastPath', 'confirmPlan', 'approveRisks', 'worktrees', 'crossReview', 'autoMerge', 'allowFullAuto']) {
     $('cfg-' + key).checked = !!configDraft[key]
@@ -1542,7 +1799,10 @@ async function openConfig(forceReload = true) {
       canRestart: !!res.canRestart,
       kinds: res.kinds ?? [],
       providers: res.providers ?? ['agy', 'claude', 'codex'],
+      presets: res.presets ?? status?.presets ?? {},
+      routeCatalog: res.routeCatalog ?? status?.routeCatalog ?? [],
     }
+    if (res.preset && res.preset !== 'custom') lastPresetUsed = res.preset
     renderConfigView()
   } catch (e) {
     $('config-error').textContent = e.message
@@ -1604,7 +1864,7 @@ function collectPlanOverrides() {
         if (run.stageOverrides?.review) stageOverrides.review = { provider: null }
       } else {
         stageOverrides.review = {
-          ...(provider ? { provider } : {}),
+          provider: provider || resolvedProvider,
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
         }
@@ -1628,10 +1888,13 @@ async function act(action, task) {
     const prev = run
     select()
     $('workspace').value = prev.workspace_path
+    $('profile-select').value = prev.profile || ''
     $('provider-select').value = prev.provider || ''
     syncRunModelControls(prev.model || '', prev.effort || '')
     $('permission').value = prev.permission
     $('fast').checked = prev.fastPath ?? status?.fastPath ?? true
+    $('confirm-plan').checked = prev.confirmPlan ?? status?.confirmPlan ?? true
+    updateFlowHints()
     notice('Pre-filled workspace & run settings', 'ok')
     return
   }
@@ -1810,31 +2073,35 @@ async function act(action, task) {
 function updateFlowHints() {
   if (!status?.routes) return
   const chosenProvider = $('provider-select')?.value || ''
+  const profileName = $('profile-select')?.value || ''
+  const useFast = !!$('fast')?.checked
   if (chosenProvider) {
     const def = status.providers?.[chosenProvider] ?? { model: '', effort: '' }
     const m = readModelValue($('run-model'), $('run-model-custom')) || def.model || ''
     const e = $('run-effort')?.value || (m && m !== def.model ? '' : def.effort) || ''
     const label = formatResolvedSummary(chosenProvider, m, e)
     $('flow-intake').textContent = label
-    $('flow-plan').textContent = label
+    $('flow-plan').textContent = useFast ? 'Skipped on 1-file fast path · else ' + label : label
     $('capacity').textContent = label + ' · up to ' + status.maxWorkers
     $('flow-review').textContent = status.crossReview ? 'Cross-review (avoids ' + chosenProvider + ')' : label
     return
   }
-  const intake = resolveStageDefault('intake')
-  const plan = resolveStageDefault('plan')
-  const impl = resolveStageDefault('implement')
-  const rev = resolveStageDefault('review')
-  if (intake) $('flow-intake').textContent = formatResolvedSummary(intake.provider, intake.model, intake.effort)
-  if (plan) $('flow-plan').textContent = formatResolvedSummary(plan.provider, plan.model, plan.effort)
-  $('capacity').textContent =
-    (impl ? formatResolvedSummary(impl.provider, impl.model, impl.effort) + ' · ' : '') +
-    'up to ' +
-    status.maxWorkers +
-    ' workers'
-  $('flow-review').textContent =
-    (status.crossReview ? 'Cross-review · ' : '') +
-    (rev ? formatResolvedSummary(rev.provider, rev.model, rev.effort) : '')
+  const effCfg = effectiveRunConfig(profileName)
+  if (!effCfg) return
+  const intake = previewDraftRoute(effCfg, 'intake')
+  const plan = previewDraftRoute(effCfg, 'plan')
+  const impl = previewDraftRoute(effCfg, 'implement')
+  const fast = effCfg.routes.fast ? previewDraftRoute(effCfg, 'fast') : impl
+  const rev = previewDraftRoute(effCfg, 'review', impl?.provider || '')
+  const fmt = (res) => {
+    if (!res) return ''
+    const tag = res.reason === 'burst_guard' ? ' (5h guard)' : res.cooling ? ' (cooling)' : ''
+    return formatResolvedSummary(res.provider, res.model, res.effort) + tag
+  }
+  if (intake) $('flow-intake').textContent = fmt(intake)
+  if (plan) $('flow-plan').textContent = useFast && fast ? 'Fast: ' + fmt(fast) + ' · else ' + fmt(plan) : fmt(plan)
+  $('capacity').textContent = (impl ? fmt(impl) + ' · ' : '') + 'up to ' + status.maxWorkers + ' workers'
+  $('flow-review').textContent = (status.crossReview ? 'Cross-review · ' : '') + (rev ? fmt(rev) : '')
 }
 
 function ensureGlobalStream(afterSeq) {
@@ -1873,24 +2140,61 @@ $('cfg-refresh-models').onclick = () =>
     renderConfigRoutes()
     notice('CLI model catalogs refreshed', 'ok')
   })
+$('cfg-reset-routes').onclick = () => {
+  if (!configDraft) return
+  const presetsObj = configMeta.presets || status?.presets || {}
+  const active = detectDraftPreset(configDraft)
+  const target = presetsObj[active !== 'custom' ? active : lastPresetUsed] ?? presetsObj.efficiency
+  if (!target) return
+  configDraft.routes = cloneRoutesObj(target.routes)
+  configDraft.burstGuardPct = target.burstGuardPct
+  $('cfg-burstGuardPct').value = String(target.burstGuardPct)
+  renderConfigRoutes()
+  updateConfigDirtyState()
+}
 $('cfg-route-add-btn').onclick = () => {
   if (!configDraft) return
   const kind = $('cfg-route-kind').value
   if (!kind || configDraft.routes[kind]) return
-  const fallbackGroup = ['large_context', 'research', 'frontend_ui', 'docs'].includes(kind)
-    ? 'intake'
-    : ['architecture', 'refactor', 'complex_debug'].includes(kind)
-      ? 'plan'
-      : 'implement'
-  configDraft.routes[kind] = [...(configDraft.routes[fallbackGroup] || configMeta.providers)].map(
-    (entry) => parseRouteEntry(entry).provider,
-  )
+  const presetsObj = configMeta.presets || status?.presets || {}
+  const active = detectDraftPreset(configDraft)
+  const presetChain = (presetsObj[active !== 'custom' ? active : lastPresetUsed] ?? presetsObj.efficiency)?.routes?.[kind]
+  if (Array.isArray(presetChain) && presetChain.length) {
+    configDraft.routes[kind] = [...presetChain]
+  } else {
+    const fallbackGroup = ['large_context', 'research', 'frontend_ui', 'docs'].includes(kind)
+      ? 'intake'
+      : ['architecture', 'refactor', 'complex_debug'].includes(kind)
+        ? 'plan'
+        : 'implement'
+    configDraft.routes[kind] = [...(configDraft.routes[fallbackGroup] || configMeta.providers)]
+  }
   renderConfigRoutes()
   updateConfigDirtyState()
 }
 $('config-view').addEventListener('input', (e) => {
   if (!configDraft) return
   const el = e.target
+  if (el.dataset.slotModelCustom !== undefined) {
+    const row = el.closest('[data-route-key]')
+    if (!row) return
+    const key = row.dataset.routeKey
+    const idx = Number(el.dataset.slotModelCustom)
+    const list = configDraft.routes[key]
+    if (!list?.[idx]) return
+    const parsed = parseRouteEntry(list[idx])
+    parsed.model = el.value.trim()
+    list[idx] = formatRouteEntry(parsed)
+    const effSel = row.querySelector('[data-slot-effort="' + idx + '"]')
+    if (effSel) {
+      const def = configDraft.providers[parsed.provider] ?? { model: '', effort: '' }
+      const res = effortOptionsHtml(parsed.provider, parsed.model || def.model, parsed.effort, 'Model default')
+      effSel.innerHTML = res.html
+      effSel.disabled = res.disabled
+    }
+    updateConfigDirtyState()
+    return
+  }
   if (el.dataset.cfgPmodelCustom) {
     const card = el.closest('[data-cfg-provider]')
     if (!card) return
@@ -1902,6 +2206,7 @@ $('config-view').addEventListener('input', (e) => {
       effSel.innerHTML = res.html
       effSel.disabled = res.disabled
     }
+    renderConfigRoutes()
     updateConfigDirtyState()
     return
   }
@@ -1913,11 +2218,12 @@ $('config-view').addEventListener('input', (e) => {
     updateConfigDirtyState()
     return
   }
-  const numKeys = ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs']
+  const numKeys = ['port', 'maxWorkers', 'maxFailures', 'maxHandoffs', 'maxRevisions', 'controlTimeoutMs', 'workerTimeoutMs', 'burstGuardPct']
   for (const key of numKeys) {
     if (el.id === 'cfg-' + key) {
       configDraft[key] = el.value === '' ? NaN : Number(el.value)
       updateConfigFieldHints()
+      if (key === 'burstGuardPct') renderConfigRoutes()
       updateConfigDirtyState()
       return
     }
@@ -1936,9 +2242,54 @@ $('config-view').addEventListener('change', (e) => {
     if (el.id === 'cfg-' + key) {
       configDraft[key] = el.checked
       if (key === 'allowFullAuto') syncConfigPermissionField()
+      if (key === 'crossReview') renderConfigRoutes()
       updateConfigDirtyState()
       return
     }
+  }
+  if (el.dataset.slotModel !== undefined) {
+    const row = el.closest('[data-route-key]')
+    if (!row) return
+    const key = row.dataset.routeKey
+    const idx = Number(el.dataset.slotModel)
+    const list = configDraft.routes[key]
+    if (!list?.[idx]) return
+    const parsed = parseRouteEntry(list[idx])
+    const customInp = row.querySelector('[data-slot-model-custom="' + idx + '"]')
+    if (el.value === '__custom__') {
+      if (customInp) {
+        customInp.hidden = false
+        customInp.value = parsed.model || ''
+        customInp.focus()
+      }
+      return
+    }
+    if (customInp) {
+      customInp.hidden = true
+      customInp.value = ''
+    }
+    parsed.model = el.value
+    const def = configDraft.providers[parsed.provider] ?? { model: '', effort: '' }
+    const allowed = effortsForModel(parsed.provider, parsed.model || def.model, true)
+    if (parsed.effort && !allowed.includes(parsed.effort)) parsed.effort = ''
+    list[idx] = formatRouteEntry(parsed)
+    renderConfigRoutes()
+    updateConfigDirtyState()
+    return
+  }
+  if (el.dataset.slotEffort !== undefined) {
+    const row = el.closest('[data-route-key]')
+    if (!row) return
+    const key = row.dataset.routeKey
+    const idx = Number(el.dataset.slotEffort)
+    const list = configDraft.routes[key]
+    if (!list?.[idx]) return
+    const parsed = parseRouteEntry(list[idx])
+    parsed.effort = el.value
+    list[idx] = formatRouteEntry(parsed)
+    renderConfigRoutes()
+    updateConfigDirtyState()
+    return
   }
   if (el.dataset.cfgPmodel) {
     const card = el.closest('[data-cfg-provider]')
@@ -1958,7 +2309,7 @@ $('config-view').addEventListener('change', (e) => {
     }
     if (!isCustom) {
       configDraft.providers[p].model = el.value
-      const allowed = effortsForModel(p, el.value)
+      const allowed = effortsForModel(p, el.value, true)
       if (configDraft.providers[p].effort && !allowed.includes(configDraft.providers[p].effort)) {
         configDraft.providers[p].effort = ''
       }
@@ -1967,6 +2318,7 @@ $('config-view').addEventListener('change', (e) => {
         effSel.innerHTML = res.html
         effSel.disabled = res.disabled
       }
+      renderConfigRoutes()
     }
     updateConfigDirtyState()
     return
@@ -1976,6 +2328,7 @@ $('config-view').addEventListener('change', (e) => {
     if (!card) return
     const p = card.dataset.cfgProvider
     configDraft.providers[p].effort = el.value
+    renderConfigRoutes()
     updateConfigDirtyState()
     return
   }
@@ -1984,13 +2337,35 @@ $('config-view').addEventListener('change', (e) => {
     if (!card) return
     const p = card.dataset.cfgProvider
     configDraft.providers[p][el.dataset.cfgPfield] = el.checked
-    if (el.dataset.cfgPfield === 'enabled') updateConfigProviderStatuses()
+    if (el.dataset.cfgPfield === 'enabled') {
+      updateConfigProviderStatuses()
+      renderConfigRoutes()
+    }
     updateConfigDirtyState()
   }
 })
 $('config-view').addEventListener('click', (e) => {
   const btn = e.target.closest('button')
   if (!btn || !configDraft) return
+  if (btn.dataset.presetApply) {
+    const id = btn.dataset.presetApply
+    const p = (configMeta.presets || status?.presets || {})[id]
+    if (!p) return
+    lastPresetUsed = id
+    configDraft.burstGuardPct = p.burstGuardPct
+    configDraft.routes = cloneRoutesObj(p.routes)
+    for (const v of Object.keys(p.providerDefaults || {})) {
+      if (configDraft.providers[v]) {
+        configDraft.providers[v].model = p.providerDefaults[v].model
+        configDraft.providers[v].effort = p.providerDefaults[v].effort
+      }
+    }
+    $('cfg-burstGuardPct').value = String(p.burstGuardPct)
+    renderConfigProviders()
+    renderConfigRoutes()
+    updateConfigDirtyState()
+    return
+  }
   if (btn.id === 'cfg-restart-btn') {
     const targetPort = configSaved?.port
     busy(btn, async () => {
@@ -2010,36 +2385,15 @@ $('config-view').addEventListener('click', (e) => {
   const key = row.dataset.routeKey
   const list = configDraft.routes[key]
   if (!list) return
-  if (btn.dataset.routeEdit !== undefined) {
-    const idx = Number(btn.dataset.routeEdit)
-    const parsed = parseRouteEntry(list[idx])
-    const p = parsed.provider
-    const def = configDraft.providers[p] ?? { model: '', effort: '' }
-    dialog(
-      'Route override · ' + key + ' (' + p + ')',
-      '<p>Pin a specific model and reasoning effort for <code>' +
-        html(p) +
-        '</code> when handling <code>' +
-        html(key) +
-        '</code>, or leave as provider default.</p><div class="dialog-grid">' +
-        '<label>Model<select name="model" data-me-model="1"></select>' +
-        '<input type="text" name="model_custom" class="mono-input custom-model-input" data-me-custom="1" spellcheck="false" placeholder="Custom model ID" hidden /></label>' +
-        '<label>Reasoning effort<select name="effort" data-me-effort="1"></select></label></div>',
-      'Update route slot',
-      async (data) => {
-        const model = (data.model === '__custom__' ? data.model_custom : data.model || '').trim()
-        const effort = (data.effort || '').trim()
-        list[idx] = formatRouteEntry({ provider: p, model, effort })
-        renderConfigRoutes()
-        updateConfigDirtyState()
-      },
-    )
-    const fields = $('fields')
-    const ctrl = wireModelEffortControls(fields, () => p, {
-      model: () => (def.model ? 'Provider default (' + modelDisplayName(p, def.model) + ')' : 'Provider default'),
-      effort: (_p, m) => (!m && def.effort ? 'Provider default (' + def.effort + ')' : 'Model default'),
-    })
-    ctrl.syncProvider(parsed.model, parsed.effort)
+  if (btn.dataset.routeReset !== undefined) {
+    const presetsObj = configMeta.presets || status?.presets || {}
+    const active = detectDraftPreset(configDraft)
+    const presetChain = (presetsObj[active !== 'custom' ? active : lastPresetUsed] ?? presetsObj.efficiency)?.routes?.[key]
+    if (Array.isArray(presetChain) && presetChain.length) {
+      configDraft.routes[key] = [...presetChain]
+      renderConfigRoutes()
+      updateConfigDirtyState()
+    }
     return
   }
   if (btn.dataset.routeMove) {
@@ -2065,7 +2419,11 @@ $('config-view').addEventListener('click', (e) => {
   if (btn.dataset.routeAdd) {
     const p = btn.dataset.routeAdd
     if (!list.some((x) => parseRouteEntry(x).provider === p)) {
-      list.push(p)
+      const presetsObj = configMeta.presets || status?.presets || {}
+      const active = detectDraftPreset(configDraft)
+      const presetChain = (presetsObj[active !== 'custom' ? active : lastPresetUsed] ?? presetsObj.efficiency)?.routes?.[key] ?? []
+      const match = presetChain.find((x) => parseRouteEntry(x).provider === p)
+      list.push(match || p)
       renderConfigRoutes()
       updateConfigDirtyState()
     }
@@ -2262,6 +2620,8 @@ $('gate').addEventListener('input', (e) => {
   eSel.disabled = res.disabled
 })
 
+$('profile-select').onchange = updateFlowHints
+$('fast').onchange = updateFlowHints
 $('provider-select').onchange = () => syncRunModelControls('', '')
 $('run-model').onchange = () => {
   const p = $('provider-select').value
@@ -2293,6 +2653,7 @@ $('create').onsubmit = (e) => {
   e.preventDefault()
   busy($('launch'), async () => {
     const data = Object.fromEntries(new FormData($('create')))
+    const profile = data.profile || undefined
     const provider = data.provider || undefined
     const model = provider ? readModelValue($('run-model'), $('run-model-custom')) || undefined : undefined
     const effort = provider ? ($('run-effort').value || undefined) : undefined
@@ -2301,6 +2662,8 @@ $('create').onsubmit = (e) => {
       workspace_path: data.workspace_path,
       permission: data.permission,
       fastPath: $('fast').checked,
+      confirmPlan: $('confirm-plan').checked,
+      ...(profile ? { profile } : {}),
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
@@ -2332,6 +2695,7 @@ async function connect() {
       initialized = true
       $('workspace').value = String(s.workspace ?? '').replace(/[\\/]+$/, '')
       $('fast').checked = s.fastPath
+      $('confirm-plan').checked = s.confirmPlan ?? true
       syncCreateControls()
       $('permission').value = s.permission
     } else {

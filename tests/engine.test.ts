@@ -4,7 +4,17 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { temp, config, plan, validatePlan, validateSpec, ownsPath, type Adapter, type Request, type Run } from '../src/model.ts'
+import {
+  temp,
+  defaultConfig,
+  plan,
+  validatePlan,
+  validateSpec,
+  ownsPath,
+  type Adapter,
+  type Request,
+  type Run,
+} from '../src/model.ts'
 import { Store } from '../src/store.ts'
 import { Engine } from '../src/engine.ts'
 import { integrate } from '../src/workspace.ts'
@@ -55,7 +65,7 @@ async function setup(ctx: TestContext, fn: (q: Request) => any) {
   const workspace = join(path, 'repo')
   mkdirSync(workspace)
   const mock = new MockAdapter(fn)
-  const cfg = config()
+  const cfg = defaultConfig()
   cfg.worktrees = false
   const store = new Store(join(path, 'db.sqlite'))
   const engine = new Engine(store, cfg, mock)
@@ -375,28 +385,29 @@ test('confirmPlan pauses multi-task plans with specialty routing and applies mod
   const gate = r.gates.at(-1)!
   assert.equal(gate.kind, 'approval')
 
-  // Verify specialty defaults before any user override.
+  // Verify scientifically calibrated efficiency defaults before any user override.
   const intakeReq = mock.requests.find((q) => q.stage === 'intake')!
   assert.equal(intakeReq.provider, 'agy')
-  assert.equal(intakeReq.model, 'gemini-4-carbon')
+  assert.equal(intakeReq.model, 'gemini-helium')
   assert.equal(intakeReq.effort, 'high')
   const planReq = mock.requests.find((q) => q.stage === 'plan')!
   assert.equal(planReq.provider, 'claude')
   assert.equal(planReq.model, 'opus')
-  assert.equal(planReq.effort, 'xhigh')
+  assert.equal(planReq.effort, 'high')
 
   const preview = engine.preview(r)
   assert.equal(preview.tasks.ui.provider, 'agy')
   assert.equal(preview.tasks.ui.model, 'gemini-4-neon')
-  assert.equal(preview.tasks.ui.effort, 'xhigh')
+  assert.equal(preview.tasks.ui.effort, 'high')
   assert.equal(preview.tasks.doc.provider, 'agy')
   assert.equal(preview.tasks.doc.model, 'gemini-helium')
-  assert.equal(preview.tasks.doc.effort, 'high')
+  assert.equal(preview.tasks.doc.effort, 'medium')
   assert.equal(preview.tasks.arch.provider, 'claude')
   assert.equal(preview.tasks.arch.model, 'opus')
+  assert.equal(preview.tasks.arch.effort, 'xhigh')
   assert.equal(preview.tasks.code.provider, 'codex')
   assert.equal(preview.tasks.code.model, 'gpt-6.3-astra')
-  assert.equal(preview.tasks.code.effort, 'xhigh')
+  assert.equal(preview.tasks.code.effort, 'high')
 
   // Override one task and the review stage when approving the plan.
   engine.answer(r, gate.id, 'approve', {
@@ -418,7 +429,7 @@ test('confirmPlan pauses multi-task plans with specialty routing and applies mod
   assert.equal(reviewReq.model, 'fable')
   assert.equal(reviewReq.effort, 'max')
 
-  // Fast-path skips confirmPlan and uses config defaults directly.
+  // Fast-path skips confirmPlan and uses the dedicated fast route.
   const fastRun = engine.submit({ workspace_path: r.workspace_path, raw_prompt: 'Quick fix', fastPath: true })
   // Make intake return simple:true for this run.
   const origRespond = mock.respond
@@ -428,7 +439,7 @@ test('confirmPlan pauses multi-task plans with specialty routing and applies mod
   const fastWorker = mock.requests.find((q) => q.stage === 'work' && q.task === 'main')!
   assert.equal(fastWorker.provider, 'codex')
   assert.equal(fastWorker.model, 'gpt-6.3-astra')
-  assert.equal(fastWorker.effort, 'xhigh')
+  assert.equal(fastWorker.effort, 'medium')
 })
 
 test('cooldown fallback does not leak previous provider model/effort and mid-run assign updates pending tasks', async (ctx) => {
@@ -456,5 +467,87 @@ test('cooldown fallback does not leak previous provider model/effort and mid-run
   await until(r, 'completed')
   const fallbackReq = mock.requests.find((q) => q.task === 'a' && q.provider === 'claude')!
   assert.equal(fallbackReq.model, 'opus')
-  assert.equal(fallbackReq.effort, 'xhigh')
+  assert.equal(fallbackReq.effort, 'high')
+})
+
+test('quota-aware routing skips 0% exhausted window, applies burstGuardPct, and prunes expired quota', async (ctx) => {
+  const { engine, store, cfg, mock, workspace } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return spec
+    if (q.stage === 'plan') return { tasks: [task('code', 'src/app')], blockers: [], risks: [] }
+    if (q.stage === 'review') return approve
+    return 'ok'
+  })
+  cfg.confirmPlan = true
+  cfg.burstGuardPct = 10
+  const future = Date.now() + 3600_000
+  store.health.codex.quota = { fiveHour: { remaining: 0, resetAt: future }, updated: Date.now() }
+  const r = engine.submit({ workspace_path: workspace, raw_prompt: 'Implement feature' })
+  await until(r, 'waiting')
+  const prev = engine.preview(r)
+  assert.equal(prev.tasks.code.provider, 'claude')
+  assert.equal(prev.tasks.code.model, 'opus')
+  assert.equal(prev.tasks.code.effort, 'high')
+  engine.answer(r, r.gates.at(-1)!.id, 'approve')
+  await until(r, 'completed')
+  assert.equal(r.tasks[0].handoffs, 0)
+  assert.equal(r.attempts.filter((a) => a.task === 'code' && a.status === 'failed').length, 0)
+  assert.equal(mock.requests.find((q) => q.task === 'code')?.provider, 'claude')
+
+  // Soft burst guard shifts auto-routed task away from low 5h quota, but respects explicit user pin.
+  store.health.codex.quota = { fiveHour: { remaining: 8, resetAt: future }, updated: Date.now() }
+  const r2 = engine.submit({ workspace_path: workspace, raw_prompt: 'Burst guard check' })
+  await until(r2, 'waiting')
+  const prev2 = engine.preview(r2)
+  assert.equal(prev2.tasks.code.provider, 'claude')
+  assert.equal(prev2.tasks.code.reason, 'burst_guard')
+  engine.assign(r2, { tasks: [{ id: 'code', provider: 'codex' }] })
+  assert.equal(engine.preview(r2).tasks.code.provider, 'codex')
+  assert.equal(engine.preview(r2).tasks.code.reason, 'user')
+  engine.answer(r2, r2.gates.at(-1)!.id, 'approve')
+  await until(r2, 'completed')
+  assert.equal(mock.requests.filter((q) => q.task === 'code').at(-1)?.provider, 'codex')
+
+  // Expired quota windows are ignored by routing and pruned by doctor().
+  store.health.codex.quota = { fiveHour: { remaining: 0, resetAt: Date.now() - 1000 }, updated: Date.now() - 5000 }
+  await engine.doctor()
+  assert.equal(store.health.codex.quota, undefined)
+})
+
+test('per-run profile override, writer-only crossReview primary, and planner pin inheritance', async (ctx) => {
+  const { engine, cfg, mock, workspace } = await setup(ctx, (q) => {
+    if (q.stage === 'intake') return spec
+    if (q.stage === 'plan')
+      return {
+        tasks: [
+          { ...task('recon', 'docs', []), owned_paths: [], kind: 'research' },
+          { ...task('impl', 'src'), kind: 'implement', provider: 'claude' },
+          { ...task('doc', 'README.md'), kind: 'docs', provider: 'agy' },
+          { ...task('dbg', 'src/core'), kind: 'complex_debug' },
+        ],
+        blockers: [],
+        risks: [],
+      }
+    if (q.stage === 'review') return approve
+    return 'ok'
+  })
+  cfg.confirmPlan = true
+  const r = engine.submit({ workspace_path: workspace, raw_prompt: 'Deep debug', profile: 'max_power' })
+  await until(r, 'waiting')
+  assert.equal(cfg.burstGuardPct, 10) // global config untouched
+  const prev = engine.preview(r)
+  assert.equal(prev.tasks.dbg.provider, 'claude')
+  assert.equal(prev.tasks.dbg.model, 'fable')
+  assert.equal(prev.tasks.dbg.effort, 'xhigh')
+  // Planner provider pin on docs must keep route model/effort from max_power docs route.
+  assert.equal(prev.tasks.doc.provider, 'agy')
+  assert.equal(prev.tasks.doc.model, 'gemini-4-neon')
+  assert.equal(prev.tasks.doc.effort, 'medium')
+  engine.answer(r, r.gates.at(-1)!.id, 'approve')
+  await until(r, 'completed')
+
+  // Writer-only crossReview: even with an earlier read-only agy research task, review avoids claude/writers.
+  const reviewReq = mock.requests.find((q) => q.stage === 'review')!
+  assert.equal(reviewReq.provider, 'codex')
+  assert.equal(reviewReq.model, 'gpt-6.3-astra')
+  assert.equal(reviewReq.effort, 'high')
 })

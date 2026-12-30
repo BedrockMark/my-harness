@@ -561,7 +561,7 @@ export class CliAdapter implements Adapter {
     const settings = this.cfg.providers[q.provider]
     const command = executable(settings.command)
     const model = q.model ?? settings.model
-    const effort = q.effort ?? (q.model && q.model !== settings.model ? '' : settings.effort)
+    const effort = q.effort !== undefined ? q.effort : q.model && q.model !== settings.model ? '' : settings.effort
     const input =
       q.provider === 'agy' ? JSON.stringify({ event: 'user', message: { content: q.prompt } }) + '\n' : q.prompt
     const path = join(temp, 'schemas', randomUUID() + '.json')

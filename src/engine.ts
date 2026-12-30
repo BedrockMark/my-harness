@@ -26,7 +26,7 @@ import {
 import { Store } from './store.ts'
 import { conflicts, startTask, prepare, finishTask, integrate, cleanup } from './workspace.ts'
 import { workerPrompt, lastAttempt, parseOutput, controlPrompt } from './prompts.ts'
-import { limited, previewRoute, resetTime, route } from './routing.ts'
+import { limited, previewRoute, resetTime, route, writerPrimary } from './routing.ts'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 2000)
 const uuid = () => randomUUID()
@@ -61,7 +61,8 @@ export class Engine {
             h.quota = res.quota
           } else if (p !== 'claude') {
             delete h.quota
-          } else if (h.quota) {
+          }
+          if (h.quota) {
             const now = Date.now()
             if (h.quota.fiveHour?.resetAt && h.quota.fiveHour.resetAt <= now) delete h.quota.fiveHour
             if (h.quota.weekly?.resetAt && h.quota.weekly.resetAt <= now) delete h.quota.weekly
@@ -133,13 +134,10 @@ export class Engine {
   }
   preview(r: Run): RunPreview {
     const tasks: RunPreview['tasks'] = {}
-    const counts = new Map<Provider, number>()
     for (const t of r.tasks) {
-      const resolved = previewRoute(this.cfg, this.store.health, r, t)
-      tasks[t.id] = resolved
-      counts.set(resolved.provider, (counts.get(resolved.provider) ?? 0) + 1)
+      tasks[t.id] = previewRoute(this.cfg, this.store.health, r, t)
     }
-    const projectedPrimary = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
+    const projectedPrimary = writerPrimary(r.tasks, (t) => tasks[t.id]?.provider, r.permission === 'readonly')
     return {
       stages: {
         intake: previewRoute(this.cfg, this.store.health, r, undefined, 'intake'),
@@ -468,8 +466,8 @@ export class Engine {
         stage,
         task: t?.id,
         provider: p,
-        ...(model ? { model } : {}),
-        ...(effort ? { effort } : {}),
+        model,
+        effort,
         resume,
         cwd: t?.cwd ?? r.workspace_path,
         signal: abort.signal,
@@ -572,6 +570,9 @@ export class Engine {
   }
   acceptPlan(r: Run, plan: Plan, isFastPath = false) {
     r.tasks = prepare(r, validatePlan(plan, r.workspace_path), this.cfg.worktrees)
+    if (isFastPath) {
+      for (const t of r.tasks) t.fast = true
+    }
     const risks = [...(r.spec?.risks ?? []), ...plan.blockers, ...plan.risks]
     if (risks.length && this.cfg.approveRisks) return this.gate(r, 'approval', risks.join('\n'))
     const shouldConfirm = r.confirmPlan ?? this.cfg.confirmPlan

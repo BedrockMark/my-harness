@@ -1,8 +1,11 @@
 import {
+  applyPreset,
   names,
   parseRouteTarget,
   type Config,
   type Control,
+  type ModelOption,
+  type QuotaWindow,
   type Run,
   type Task,
   type Provider,
@@ -10,6 +13,39 @@ import {
   type ResolvedAssignment,
 } from './model.ts'
 import { lastAttempt } from './prompts.ts'
+
+const quotaFallbackTtlMs = 900_000
+
+export function effectiveCfg(cfg: Config, r?: Pick<Run, 'profile'>): Config {
+  return r?.profile ? applyPreset(cfg, r.profile) : cfg
+}
+export function activeQuotaWindow(w: QuotaWindow | undefined, updated = 0, now = Date.now()): QuotaWindow | undefined {
+  if (!w || !Number.isFinite(w.remaining)) return undefined
+  if (w.resetAt) return w.resetAt > now ? w : undefined
+  return updated > 0 && now - updated < quotaFallbackTtlMs ? w : undefined
+}
+export function effectiveCooldownUntil(h: Health | undefined, now = Date.now()): number {
+  if (!h) return 0
+  let until = h.cooldown_until ?? 0
+  const updated = h.quota?.updated ?? 0
+  for (const w of [
+    activeQuotaWindow(h.quota?.fiveHour, updated, now),
+    activeQuotaWindow(h.quota?.weekly, updated, now),
+  ]) {
+    if (w && w.remaining <= 0) {
+      until = Math.max(until, w.resetAt ?? updated + quotaFallbackTtlMs)
+    }
+  }
+  return until
+}
+export function isBurstLow(h: Health | undefined, thresholdPct: number, now = Date.now()): boolean {
+  if (thresholdPct <= 0 || !h?.quota) return false
+  const fh = activeQuotaWindow(h.quota.fiveHour, h.quota.updated, now)
+  return !!fh && fh.remaining > 0 && fh.remaining <= thresholdPct
+}
+function isAutoReason(reason: string) {
+  return reason.startsWith('route:') || reason === 'cross_review' || reason === 'planner'
+}
 
 export const limited = (s: string) =>
   /\b429\b|rate[ _-]?limit|usage[ _-]?limit|\bquota\b|RESOURCE_EXHAUSTED|too many requests|out of credits|额度耗尽|限流/i.test(
@@ -39,13 +75,28 @@ export function resetTime(reason: string, strikes: number, now = Date.now()) {
   }
   return until > now ? Math.min(now + 86400000, until) : now + 900000 * 2 ** Math.min(2, strikes)
 }
-export function primary(r: Run) {
-  const counts = new Map<Provider, number>()
-  for (const t of r.tasks) {
-    const a = lastAttempt(r, t)
-    if (a) counts.set(a.provider, (counts.get(a.provider) ?? 0) + 1)
+export function writerPrimary<T extends { owned_paths: string[] }>(
+  tasks: T[],
+  getProvider: (t: T) => Provider | undefined,
+  readonlyRun: boolean,
+): Provider | undefined {
+  const count = (list: T[]) => {
+    const counts = new Map<Provider, number>()
+    for (const t of list) {
+      const p = getProvider(t)
+      if (p) counts.set(p, (counts.get(p) ?? 0) + 1)
+    }
+    return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
   }
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
+  if (!readonlyRun) {
+    const writers = tasks.filter((t) => t.owned_paths.length > 0)
+    const wp = count(writers)
+    if (wp) return wp
+  }
+  return count(tasks)
+}
+export function primary(r: Run) {
+  return writerPrimary(r.tasks, (t) => lastAttempt(r, t)?.provider, r.permission === 'readonly')
 }
 export function routeGroup(kind: string): 'intake' | 'plan' | 'implement' {
   if (['large_context', 'research', 'frontend_ui', 'docs'].includes(kind)) return 'intake'
@@ -54,13 +105,33 @@ export function routeGroup(kind: string): 'intake' | 'plan' | 'implement' {
 }
 type Candidate = { provider: Provider; model?: string; effort?: string; reason: string }
 
-function resolveModelEffort(cfg: Config, provider: Provider, explicitModel?: string, explicitEffort?: string) {
+function findCatalogModel(catalog: ModelOption[] | undefined, modelId: string): ModelOption | undefined {
+  if (!modelId || !catalog?.length) return undefined
+  return catalog.find(
+    (opt) => opt.id === modelId || (opt.effortModels && Object.values(opt.effortModels).includes(modelId)),
+  )
+}
+function resolveModelEffort(
+  cfg: Config,
+  provider: Provider,
+  explicitModel?: string,
+  explicitEffort?: string,
+  catalog?: ModelOption[],
+) {
   const def = cfg.providers[provider]
   const m = explicitModel?.trim() || ''
   const e = explicitEffort?.trim() || ''
   const model = m || def.model || ''
-  // Avoid inheriting the default model's effort when explicitly switching to a different model.
-  const effort = e || (m && m !== def.model ? '' : def.effort) || ''
+  const opt = findCatalogModel(catalog, model)
+  let effort = ''
+  if (e) {
+    effort = e
+  } else if (!m || m === def.model) {
+    if (def.effort && (!opt?.efforts?.length || opt.efforts.includes(def.effort))) effort = def.effort
+    else effort = opt?.defaultEffort || ''
+  } else {
+    effort = opt?.defaultEffort || ''
+  }
   return { model, effort }
 }
 
@@ -86,11 +157,12 @@ function candidates(
   const previous = t ? lastAttempt(r, t) : r.attempts.findLast((a) => !a.task && a.stage === stage)
   const kind = t?.kind ?? stage
   const group = t ? routeGroup(kind) : stage
-  const routeKey = cfg.routes[kind] ? kind : group
+  const routeKey = t?.fast && cfg.routes.fast ? 'fast' : cfg.routes[kind] ? kind : group
   const routeEntries: Candidate[] = (cfg.routes[routeKey] ?? []).map((entry) => ({
     ...parseRouteTarget(entry),
     reason: 'route:' + routeKey,
   }))
+  const routeByProvider = new Map(routeEntries.map((c) => [c.provider, c]))
 
   const preferred: Candidate[] = []
   const so = !t ? r.stageOverrides?.[stage as Control] : undefined
@@ -102,7 +174,13 @@ function candidates(
       preferred.push({ provider: r.provider, model: r.model, effort: r.effort, reason: 'run' })
     }
     if (t.provider && t.assignedBy !== 'user') {
-      preferred.push({ provider: t.provider, model: t.model, effort: t.effort, reason: 'planner' })
+      const rp = routeByProvider.get(t.provider)
+      preferred.push({
+        provider: t.provider,
+        model: t.model ?? rp?.model,
+        effort: t.effort ?? rp?.effort,
+        reason: 'planner',
+      })
     }
     preferred.push(...routeEntries)
   } else {
@@ -126,9 +204,10 @@ function candidates(
     }
   }
   if (!t && so && !so.provider && (so.model || so.effort) && all[0]) {
+    const allowModel = !so.model || all[0].provider === routeEntries[0]?.provider
     all[0] = {
       ...all[0],
-      ...(so.model ? { model: so.model } : {}),
+      ...(allowModel && so.model ? { model: so.model } : {}),
       ...(so.effort ? { effort: so.effort } : {}),
       reason: 'user',
     }
@@ -176,38 +255,55 @@ function candidates(
   return choices
 }
 
-export function route(cfg: Config, health: Record<Provider, Health>, r: Run, t?: Task) {
+function pickBurstGuarded(cfg: Config, health: Record<Provider, Health>, ready: Candidate[], now: number): Candidate {
+  const first = ready[0]
+  if (
+    ready.length > 1 &&
+    cfg.burstGuardPct > 0 &&
+    isAutoReason(first.reason) &&
+    isBurstLow(health[first.provider], cfg.burstGuardPct, now)
+  ) {
+    const alt = ready.find((c) => !isBurstLow(health[c.provider], cfg.burstGuardPct, now))
+    if (alt) return { ...alt, reason: 'burst_guard' }
+  }
+  return first
+}
+
+export function route(baseCfg: Config, health: Record<Provider, Health>, r: Run, t?: Task) {
+  const cfg = effectiveCfg(baseCfg, r)
   const choices = candidates(cfg, r, t)
   const usable = choices.filter((c) => cfg.providers[c.provider].enabled && health[c.provider].available)
   if (!usable.length) throw Error('No eligible provider. Check doctor, sign in or select another provider.')
   const now = Date.now()
-  const hit = usable.find((c) => health[c.provider].cooldown_until <= now)
-  const wake = Math.min(...usable.map((c) => health[c.provider].cooldown_until))
-  if (!hit) return { ready: undefined, model: '', effort: '', reason: '', wake }
-  const { model, effort } = resolveModelEffort(cfg, hit.provider, hit.model, hit.effort)
+  const ready = usable.filter((c) => effectiveCooldownUntil(health[c.provider], now) <= now)
+  const wake = Math.min(...usable.map((c) => effectiveCooldownUntil(health[c.provider], now)))
+  if (!ready.length) return { ready: undefined, model: '', effort: '', reason: '', wake }
+  const hit = pickBurstGuarded(cfg, health, ready, now)
+  const { model, effort } = resolveModelEffort(cfg, hit.provider, hit.model, hit.effort, health[hit.provider]?.models)
   return { ready: hit.provider, model, effort, reason: hit.reason, wake }
 }
 
 export function previewRoute(
-  cfg: Config,
+  baseCfg: Config,
   health: Record<Provider, Health>,
   r: Run,
   t?: Task,
   stageOverride?: Control,
   projectedPrimary?: Provider,
 ): ResolvedAssignment {
+  const cfg = effectiveCfg(baseCfg, r)
   const choices = candidates(cfg, r, t, stageOverride, projectedPrimary)
   const now = Date.now()
   const enabled = choices.filter((c) => cfg.providers[c.provider].enabled)
   const available = enabled.filter((c) => health[c.provider]?.available)
-  const chosen =
-    available.find((c) => (health[c.provider]?.cooldown_until ?? 0) <= now) ??
-    available[0] ??
-    enabled[0] ??
-    choices[0] ?? { provider: names[0], reason: 'default' }
+  const ready = available.filter((c) => effectiveCooldownUntil(health[c.provider], now) <= now)
+  const chosen: Candidate = ready.length
+    ? pickBurstGuarded(cfg, health, ready, now)
+    : (available[0] ?? enabled[0] ?? choices[0] ?? { provider: names[0], reason: 'default' })
   const h = health[chosen.provider]
-  const cooling = !!h && h.cooldown_until > now
-  const { model, effort } = resolveModelEffort(cfg, chosen.provider, chosen.model, chosen.effort)
+  const cooldownUntil = effectiveCooldownUntil(h, now)
+  const cooling = cooldownUntil > now
+  const { model, effort } = resolveModelEffort(cfg, chosen.provider, chosen.model, chosen.effort, h?.models)
   return {
     provider: chosen.provider,
     model,
@@ -215,6 +311,46 @@ export function previewRoute(
     reason: chosen.reason,
     available: !!h?.available && cfg.providers[chosen.provider].enabled,
     cooling,
-    ...(cooling ? { cooldown_until: h.cooldown_until } : {}),
+    ...(cooling ? { cooldown_until: cooldownUntil } : {}),
   }
+}
+
+export function previewConfiguredRoutes(cfg: Config, health: Record<Provider, Health>): Record<string, ResolvedAssignment> {
+  const baseRun: Run = {
+    id: 'preview',
+    raw_prompt: '',
+    workspace_path: '.',
+    created: 0,
+    updated: 0,
+    stage: 'intake',
+    stages: [],
+    status: 'running',
+    permission: cfg.permission,
+    replies: [],
+    tasks: [],
+    gates: [],
+    attempts: [],
+    revisions: 0,
+  }
+  const makeTask = (key: string): Task => ({
+    id: key,
+    goal: key,
+    kind: (key === 'fast' ? 'implement' : key) as Task['kind'],
+    fast: key === 'fast',
+    provider: null,
+    depends: [],
+    owned_paths: key === 'research' ? [] : ['src'],
+    contract: '',
+    status: 'pending',
+    handoffs: 0,
+    cwd: '.',
+  })
+  const out: Record<string, ResolvedAssignment> = {}
+  const implPreview = cfg.routes.implement ? previewRoute(cfg, health, baseRun, makeTask('implement')) : undefined
+  for (const key of Object.keys(cfg.routes)) {
+    if (key === 'intake' || key === 'plan') out[key] = previewRoute(cfg, health, baseRun, undefined, key)
+    else if (key === 'review') out[key] = previewRoute(cfg, health, baseRun, undefined, 'review', implPreview?.provider)
+    else out[key] = previewRoute(cfg, health, baseRun, makeTask(key))
+  }
+  return out
 }
