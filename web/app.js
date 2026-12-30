@@ -1,4 +1,5 @@
 import { folderIcon, folderName, workspaceControls } from './workspaces.js'
+import { attachFileMentions, renderTextWithMentions } from './mentions.js'
 
 const $ = (id) => document.getElementById(id)
 const html = (s) =>
@@ -316,7 +317,8 @@ let selected = '',
     routeCatalog: [],
   },
   configDirty = false,
-  lastPresetUsed = 'efficiency'
+  lastPresetUsed = 'efficiency',
+  gateMentions = null
 
 const coreRoutes = ['intake', 'plan', 'implement', 'review']
 const clone = (v) => JSON.parse(JSON.stringify(v))
@@ -421,18 +423,62 @@ function setCollapsed(id, hide, groups = collapsed) {
     localStorage.setItem('orca.collapsed', JSON.stringify([...collapsed]))
   } catch {}
 }
+function renderPromptMentions(tokens) {
+  const bar = $('prompt-mentions')
+  if (!bar) return
+  if (!tokens?.length) {
+    bar.hidden = true
+    bar.replaceChildren()
+    return
+  }
+  bar.hidden = false
+  bar.replaceChildren(
+    ...tokens.map((token) => {
+      const chip = document.createElement('span')
+      chip.className = 'mention-chip'
+      chip.title = token
+      const text = document.createElement('span')
+      text.textContent = token
+      const rm = document.createElement('button')
+      rm.type = 'button'
+      rm.className = 'mention-chip-remove'
+      rm.setAttribute('aria-label', 'Remove ' + token)
+      rm.textContent = '×'
+      rm.onclick = () => {
+        promptMentions.removeMention(token)
+        $('prompt').focus()
+      }
+      chip.append(text, rm)
+      return chip
+    }),
+  )
+}
+
+const promptMentions = attachFileMentions($('prompt'), {
+  api,
+  getContext: () => ({
+    workspace_id: $('workspace').value || undefined,
+    workspace_path: $('primary-folder').value || undefined,
+  }),
+  onMentionsChange: renderPromptMentions,
+})
+$('prompt-at-btn').onclick = () => promptMentions.trigger()
+$('primary-folder').addEventListener('change', () => promptMentions.refresh())
+
 const workspace = workspaceControls({
   api,
   dialog,
   onChange(id) {
     setCollapsed(id, false)
     filteredCollapsed.delete(id)
+    promptMentions.refresh()
     list()
   },
   onSave(w, items) {
     status.workspaces = items
     setCollapsed(w.id, false)
     $('filter').value = $('search').value = ''
+    promptMentions.refresh()
     select()
     $('dialog').addEventListener('close', () => $('prompt').focus(), { once: true })
   },
@@ -778,7 +824,7 @@ function render(r) {
     button('clone', 'Reuse settings', '', 'ghost-btn') +
     (done ? '' : button('abort', 'Abort run', '', 'danger')) +
     '</div></div><h1>' +
-    html(r.raw_prompt) +
+    renderTextWithMentions(r.raw_prompt, html) +
     '</h1><div class="meta">' +
     '<strong>' + html(r.workspace_name) + '</strong>' +
     r.workspace_folders.map((dir, i) =>
@@ -829,6 +875,8 @@ function render(r) {
   renderCooldown(r)
 
   if ($('gate').dataset.id !== (gate?.id || '')) {
+    gateMentions?.destroy()
+    gateMentions = null
     $('gate').dataset.id = gate?.id || ''
     if (!gate) {
       $('gate').replaceChildren()
@@ -983,6 +1031,13 @@ function render(r) {
                 : button('approve', 'Approve & continue', '', 'primary')) +
             button('reject', 'Reject & abort', '', 'danger') +
             '</div><div id="gate-preflight" class="gate-preflight"></div>')
+      const gateAnswer = $('gate-answer')
+      if (gateAnswer) {
+        gateMentions = attachFileMentions(gateAnswer, {
+          api,
+          getContext: () => ({ run_id: selected }),
+        })
+      }
     }
   }
 
@@ -1269,6 +1324,8 @@ function showTab(name) {
 }
 
 function select(id = '') {
+  promptMentions?.close()
+  gateMentions?.close()
   const target = runs.find((r) => r.id === id)
   if (target) {
     workspace.select(target.workspace_id, target.workspace_path)
@@ -2080,6 +2137,16 @@ async function act(action, task) {
     })
     ctrl.syncProvider('', '')
     if (pSel) pSel.addEventListener('change', () => ctrl.syncProvider('', ''))
+    const noteArea = fields.querySelector('textarea[name="note"]')
+    const dlgMentions = noteArea
+      ? attachFileMentions(noteArea, {
+          api,
+          getContext: () => ({ run_id: selected }),
+        })
+      : null
+    if (dlgMentions) {
+      $('dialog').addEventListener('close', () => dlgMentions.destroy(), { once: true })
+    }
     return
   }
   const title = {
@@ -2593,6 +2660,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.target.id === 'gate-answer' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
+    gateMentions?.close()
     $('gate-form')?.requestSubmit()
     return
   }
@@ -2725,7 +2793,9 @@ $('create').onsubmit = (e) => {
       ...(effort ? { effort } : {}),
     })
     $('prompt').value = ''
-    $('prompt-meta').textContent = 'Ctrl + Enter to start'
+    $('prompt-meta').textContent = '@ to link files · Ctrl + Enter to start'
+    renderPromptMentions([])
+    promptMentions.close()
     $('filter').value = ''
     $('search').value = ''
     setCollapsed(r.workspace_id, false)
@@ -2735,11 +2805,16 @@ $('create').onsubmit = (e) => {
 
 $('prompt').oninput = () => {
   const len = $('prompt').value.trim().length
-  $('prompt-meta').textContent = len ? len + ' chars · Ctrl + Enter to start' : 'Ctrl + Enter to start'
+  $('prompt-meta').textContent = len
+    ? len + ' chars · @ to link files · Ctrl + Enter to start'
+    : '@ to link files · Ctrl + Enter to start'
 }
 
 $('prompt').onkeydown = (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('create').requestSubmit()
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    promptMentions.close()
+    $('create').requestSubmit()
+  }
 }
 
 async function connect() {

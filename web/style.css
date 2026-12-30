@@ -2713,6 +2713,225 @@ dialog .actions {
   }
 }
 
+/* @ File Mentions */
+.label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.at-trigger-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--mono);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid #b6dfd3;
+  border-radius: 6px;
+  line-height: 1.4;
+}
+.at-trigger-btn:hover {
+  background: #d7efe6;
+  border-color: #93cfbe;
+}
+
+.mention-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  border: 1px solid #b6dfd3;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.45;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.mention-chip.is-inline {
+  padding: 1px 6px;
+  vertical-align: baseline;
+  font-size: 0.88em;
+}
+
+h1 .mention-chip.is-inline {
+  font-size: 0.72em;
+  padding: 2px 7px;
+  vertical-align: 0.08em;
+  border-radius: 7px;
+  font-weight: 600;
+}
+
+.mention-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--sub);
+  padding: 0 2px;
+  margin-right: -3px;
+  line-height: 1;
+  font-size: 14px;
+  border-radius: 4px;
+}
+.mention-chip-remove:hover {
+  background: rgba(15, 61, 64, 0.12);
+  color: var(--ink-deep);
+}
+
+.mention-popover {
+  position: fixed;
+  z-index: 1200;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.mention-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--sub);
+}
+
+.mention-scope {
+  font-family: var(--mono);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-list {
+  max-height: 248px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-deep);
+}
+
+.mention-item.is-active {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.mention-icon {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+.mention-icon.is-dir {
+  stroke: var(--accent);
+}
+.mention-item.is-active .mention-icon {
+  stroke: var(--accent);
+}
+
+.mention-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.mention-name {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mention-dir {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-match {
+  background: #cdece2;
+  color: var(--ink-deep);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.mention-folder-tag {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--sub);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mention-chevron {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.mention-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.mention-foot {
+  padding: 5px 11px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

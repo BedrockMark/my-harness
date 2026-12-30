@@ -20,11 +20,23 @@ import { auditModelCatalog, previewConfiguredRoutes } from './routing.ts'
 import type { Event } from './store.ts'
 import { changes, integrate } from './workspace.ts'
 import { browseFolders } from './workspace-catalog.ts'
+import { searchWorkspaceFiles } from './workspace-files.ts'
+
+const workspaceFilesInput = z
+  .strictObject({
+    workspace_id: z.string().trim().min(1).optional(),
+    workspace_path: z.string().trim().min(1).optional(),
+    run_id: z.string().trim().min(1).optional(),
+    query: z.string().max(260).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .refine((v) => v.run_id || v.workspace_id || v.workspace_path, 'Workspace or run required')
 
 const assets: Record<string, string> = {
   'index.html': 'text/html',
   'app.js': 'text/javascript',
   'workspaces.js': 'text/javascript',
+  'mentions.js': 'text/javascript',
   'style.css': 'text/css',
   'font.css': 'text/css',
   'OFL.txt': 'text/plain',
@@ -163,6 +175,14 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
       }
       if (!get && path === '/api/doctor') return json(await engine.doctor())
       if (!get && path === '/api/folders') return json(await browseFolders(z.string().trim().optional().parse(data.path)))
+      if (!get && path === '/api/workspace-files') {
+        const q = workspaceFilesInput.parse(data)
+        const folders = q.run_id
+          ? (engine.get(q.run_id).workspace_folders ?? [engine.get(q.run_id).workspace_path])
+          : engine.workspaces.snapshot({ workspace_id: q.workspace_id, workspace_path: q.workspace_path })
+              .workspace_folders
+        return json(searchWorkspaceFiles(folders, q.query ?? '', q.limit ?? 30))
+      }
       if (path === '/api/workspaces') {
         if (get) return json(engine.workspaces.items)
         return json(engine.workspaces.save(data), 201)

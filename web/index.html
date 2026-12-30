@@ -120,16 +120,20 @@
 
           <div class="composer">
             <div class="label-row">
-              <label for="prompt">Task</label>
-              <span id="prompt-meta" class="hint-text">Ctrl + Enter to start</span>
+              <div class="label-group">
+                <label for="prompt">Task</label>
+                <button type="button" id="prompt-at-btn" class="at-trigger-btn" title="Link a file or folder from this workspace (@)">@ Link file</button>
+              </div>
+              <span id="prompt-meta" class="hint-text">@ to link files · Ctrl + Enter to start</span>
             </div>
             <textarea
               id="prompt"
               name="raw_prompt"
-              placeholder="What should Orca work on?"
+              placeholder="What should Orca work on? Type @ to link workspace files"
               required
               rows="5"
             ></textarea>
+            <div id="prompt-mentions" class="mention-bar" hidden aria-label="Linked workspace files"></div>
             <div class="row launch">
               <div class="launch-toggles">
                 <label class="toggle-label" title="Skip planning and confirmation for simple single-file tasks">
