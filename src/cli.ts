@@ -32,7 +32,8 @@ const help = [
   'pnpm orca start | status | restart | stop | doctor | models | clear PROVIDER',
   'pnpm orca config | preset [efficiency|max_power|burst_saver] | routes [--profile NAME] | audit [--refresh]',
   'pnpm orca route KEY TARGET1 [TARGET2] [TARGET3]',
-  'pnpm orca run [PROMPT] [--workspace DIR] [--profile NAME] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
+  'pnpm orca workspaces',
+  'pnpm orca run [PROMPT] [--workspace-id ID] [--workspace DIR] [--profile NAME] [--provider NAME] [--model ID] [--effort LEVEL] [--permission MODE] [--fast | --no-fast] [--confirm-plan | --no-confirm-plan] [--watch]',
   'pnpm orca list | show RUN [--watch] | watch RUN [--afterSeq N] | abort RUN',
   'pnpm orca assign RUN TASK [--provider NAME|auto] [--model ID] [--effort LEVEL]',
   'pnpm orca assign RUN --stage intake|plan|review [--provider NAME|auto] [--model ID] [--effort LEVEL]',
@@ -174,6 +175,7 @@ async function main() {
       effort: { type: 'string' },
       permission: { type: 'string' },
       workspace: { type: 'string' },
+      'workspace-id': { type: 'string' },
       afterSeq: { type: 'string' },
     },
   })
@@ -288,6 +290,7 @@ async function main() {
   }
   if (cmd === 'clear') return print(await api('clear', { provider: id }))
   if (cmd === 'list') return print(await api('runs'))
+  if (cmd === 'workspaces') return print(await api('workspaces'))
   if (cmd === 'run') {
     const raw_prompt = id
       ? [id, task, ...words].filter(Boolean).join(' ')
@@ -296,7 +299,8 @@ async function main() {
         : readFileSync(0, 'utf8')
     const r = await api('runs', {
       raw_prompt,
-      workspace_path: resolve(v.workspace ?? '.'),
+      workspace_id: v['workspace-id'],
+      workspace_path: v['workspace-id'] && !v.workspace ? undefined : resolve(v.workspace ?? '.'),
       profile: v.profile,
       provider: v.provider,
       model: v.model,

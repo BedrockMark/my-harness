@@ -19,10 +19,12 @@ import { Engine } from './engine.ts'
 import { auditModelCatalog, previewConfiguredRoutes } from './routing.ts'
 import type { Event } from './store.ts'
 import { changes, integrate } from './workspace.ts'
+import { browseFolders } from './workspace-catalog.ts'
 
 const assets: Record<string, string> = {
   'index.html': 'text/html',
   'app.js': 'text/javascript',
+  'workspaces.js': 'text/javascript',
   'style.css': 'text/css',
   'font.css': 'text/css',
   'OFL.txt': 'text/plain',
@@ -115,6 +117,7 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
           canRestart: !!restart,
           latestSeq: engine.store.latestSeq(),
           workspace: root,
+          workspaces: engine.workspaces.items,
           health: engine.store.health,
           providers: engine.cfg.providers,
           routes: engine.cfg.routes,
@@ -159,6 +162,13 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
         return stream(engine, res, url.searchParams.get('run') ?? '', after)
       }
       if (!get && path === '/api/doctor') return json(await engine.doctor())
+      if (!get && path === '/api/folders') return json(await browseFolders(z.string().trim().optional().parse(data.path)))
+      if (path === '/api/workspaces') {
+        if (get) return json(engine.workspaces.items)
+        return json(engine.workspaces.save(data), 201)
+      }
+      const workspace = /^\/api\/workspaces\/([\w-]+)$/.exec(path)
+      if (!get && workspace) return json(engine.workspaces.save(data, workspace[1]))
       if (get && path === '/api/audit') return json(auditModelCatalog(engine.cfg, engine.store.health))
       if (path === '/api/config') {
         if (get)
@@ -202,7 +212,10 @@ export function controlServer(engine: Engine, restart?: () => Promise<void>, cfg
             .map((r) => ({
               id: r.id,
               raw_prompt: r.raw_prompt.slice(0, 150),
+              workspace_id: r.workspace_id,
               workspace_path: r.workspace_path,
+              workspace_name: r.workspace_name,
+              workspace_folders: r.workspace_folders,
               status: r.status,
               stage: r.stage,
               permission: r.permission,

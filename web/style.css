@@ -88,7 +88,11 @@ header,
 .label-row,
 .log-toolbar,
 .log-controls,
-.chips {
+.create-head,
+.workspace-controls,
+.workspace-header,
+.folder-row,
+.folder-shortcuts {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -218,7 +222,7 @@ aside {
   background: var(--paper);
   border-right: 1px solid var(--line);
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 
 main {
@@ -371,6 +375,30 @@ kbd {
 #new kbd {
   margin-left: auto;
 }
+.icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+#add-workspace,
+#edit-workspace {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--ink);
+}
+#add-workspace .icon {
+  width: 21px;
+  height: 21px;
+}
 
 .queue-header {
   display: flex;
@@ -416,7 +444,7 @@ aside .row {
   white-space: nowrap;
 }
 
-.search-wrap input {
+#search {
   width: 100%;
   padding: 7px 10px;
   margin-top: 0;
@@ -453,8 +481,9 @@ small,
 nav {
   overflow: auto;
   flex: 1;
-  min-height: 120px;
-  padding-right: 2px;
+  min-height: 150px;
+  padding: 3px;
+  margin: -6px -3px 0;
 }
 
 .empty {
@@ -466,19 +495,81 @@ nav {
   border-radius: var(--radius);
 }
 
-nav button {
-  padding: 10px 11px;
+.workspace-group + .workspace-group {
+  margin-top: 6px;
+}
+.workspace-header {
+  gap: 2px;
+  border-radius: 8px;
+  color: var(--sub);
+}
+.workspace-group.active .workspace-header {
+  color: var(--ink);
+  background: var(--active);
+}
+.workspace-header button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  border: none;
+  color: inherit;
+  background: transparent;
+  padding: 5px;
+}
+.workspace-header button:hover {
+  background: #124b4210;
+}
+.workspace-header button:first-child {
+  flex: 1;
+  font-weight: 650;
+}
+.workspace-header button:last-child {
+  width: 36px;
+  justify-content: center;
+  font-size: 18px;
+}
+.workspace-header .chevron {
+  width: 14px;
+  height: 14px;
+}
+[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+.workspace-header span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-header small {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.group-runs {
+  margin: 3px 0 4px 13px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line-strong);
+}
+.group-runs > small {
+  display: block;
+  padding: 6px 12px;
+}
+.group-runs .older {
+  padding: 6px 12px;
+}
+nav [data-run] {
+  padding: 8px 10px;
   width: 100%;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
   border-left: 3px solid transparent;
   border-radius: 8px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   display: block;
 }
 
-nav button:hover {
+nav [data-run]:hover {
   background: rgba(255, 255, 255, 0.85);
   border-color: var(--line);
 }
@@ -501,10 +592,10 @@ nav button.is-waiting[aria-current='true'] {
 }
 
 nav strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  display: block;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 580;
   line-height: 1.35;
@@ -515,29 +606,16 @@ nav .run-sub {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 4px;
   font-size: 12.5px;
   color: var(--sub);
   flex-wrap: wrap;
 }
 
-nav .run-folder {
-  font-family: var(--mono);
-  font-size: 11px;
-  background: #e9f0ef;
-  color: #3d5658;
-  padding: 1px 6px;
-  border-radius: 4px;
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 nav time {
   margin-left: auto;
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
 
@@ -738,10 +816,14 @@ i.interrupted {
 .provider-model {
   font-size: 11px;
   font-family: var(--mono);
-  color: var(--muted);
+  color: var(--sub);
   background: var(--paper);
   padding: 1px 5px;
   border-radius: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .provider-api {
   font-size: 10.5px;
@@ -847,16 +929,17 @@ i.interrupted {
 
 /* New Run Form */
 .create-head {
+  justify-content: space-between;
   margin-bottom: 24px;
+}
+#new-workspace {
+  font-size: 14px;
+  color: var(--accent);
 }
 .lead {
   margin-top: 6px;
   color: var(--sub);
   font-size: 15px;
-}
-
-.field-group {
-  margin-top: 20px;
 }
 
 .label-row {
@@ -900,51 +983,80 @@ textarea:focus {
   border-color: var(--accent);
 }
 
-input#workspace {
-  font:
-    13.5px/1.45 var(--mono);
-  padding: 11px 13px;
-}
-
 textarea {
   resize: vertical;
   line-height: 1.6;
 }
 
-.chips {
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+.workspace-controls {
+  align-items: flex-end;
 }
-.chips:empty {
-  display: none;
+.workspace-choice,
+#primary-field {
+  min-width: 0;
+  flex: 1;
 }
-.chip-btn {
-  padding: 3px 9px;
-  font-size: 12px;
-  font-family: var(--mono);
-  border-radius: 6px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  color: var(--sub);
-  font-weight: 480;
-  max-width: 100%;
-  overflow: hidden;
+.workspace-select {
+  position: relative;
+}
+.workspace-select svg {
+  position: absolute;
+  left: 13px;
+  bottom: 12px;
+  color: var(--accent);
+  pointer-events: none;
+}
+.workspace-controls select {
+  font-size: 15px;
+  height: 42px;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chip-btn:hover {
-  background: var(--accent-soft);
-  border-color: #a9d5c8;
   color: var(--ink);
 }
-
+#workspace {
+  padding-left: 40px;
+  font-weight: 600;
+}
+#workspace-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 2px 0;
+  font: 12px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+#workspace-paths details {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+#workspace-paths details[open] {
+  width: 100%;
+}
+#workspace-paths summary {
+  font: 560 13px/1.5 Figtree, 'Segoe UI', sans-serif;
+  color: var(--accent);
+}
+.composer {
+  border-radius: 15px;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 3px 12px rgba(11, 38, 42, 0.06);
+  padding: 16px 18px;
+  margin-top: 22px;
+  background: white;
+}
+.composer:focus-within {
+  border-color: var(--accent);
+}
+#prompt {
+  padding: 0;
+  border: none;
+  outline: none;
+  font-size: 16px;
+  min-height: 110px;
+}
 .options-card {
-  margin-top: 20px;
-  padding: 18px 20px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  margin-top: 24px;
 }
 
 .settings {
@@ -960,33 +1072,24 @@ textarea {
   flex-wrap: wrap;
   gap: 14px 22px;
   flex: 1;
-  min-width: 240px;
+  min-width: min(240px, 100%);
 }
 
 .launch {
   flex-wrap: wrap;
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
+  margin-top: 12px;
   gap: 16px;
 }
 
 .toggle-label {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
   font-weight: 500;
 }
-.toggle-label strong {
-  display: block;
-  font-size: 14px;
-  font-weight: 600;
-}
-.toggle-label small {
-  display: block;
-  margin-top: 2px;
-  font-size: 12.5px;
+.launch-toggles input {
+  margin: 0;
 }
 
 input[type='checkbox'] {
@@ -1010,15 +1113,13 @@ input[type='checkbox'] {
   grid-template-columns: repeat(4, 1fr);
   gap: 12px;
   margin-top: 32px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
 }
 
 .flow-step {
-  position: relative;
-  padding: 14px 14px 13px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: white;
-  box-shadow: var(--shadow-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .step-num {
@@ -1869,6 +1970,61 @@ dialog .actions {
   color: var(--sub);
   margin-bottom: 8px;
 }
+.folder-label {
+  font-size: 14px;
+  margin: 18px 0 8px;
+}
+.folder-row {
+  gap: 6px;
+  margin: 8px 0;
+}
+.folder-row button,
+#navigate-folder button {
+  flex-shrink: 0;
+}
+.folder-row:only-child .remove-folder {
+  display: none;
+}
+.remove-folder {
+  font-size: 18px;
+}
+.folder-row input[required],
+#folder-location {
+  margin: 0;
+  padding: 9px;
+  font: 13px/1.45 var(--mono);
+}
+.folder-shortcuts {
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+.folder-shortcuts button {
+  font-size: 13px;
+  padding: 6px 9px;
+}
+#folder-entries {
+  overflow: auto;
+  height: min(330px, 40dvh);
+  padding: 4px;
+  background: var(--paper);
+  border-radius: 8px;
+  color: var(--sub);
+}
+#folder-entries button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: transparent;
+  padding: 9px;
+  border: none;
+}
+#folder-entries button:hover {
+  background: var(--active);
+  color: var(--ink);
+}
 /* Config Page */
 .config-header {
   display: flex;
@@ -2399,7 +2555,8 @@ dialog .actions {
   flex-wrap: wrap;
   padding-top: 8px;
 }
-#problem {
+#problem:not(:empty),
+#folder-error:not(:empty) {
   color: var(--err);
   overflow-wrap: anywhere;
   margin-top: 12px;
@@ -2450,6 +2607,10 @@ dialog .actions {
   .header-stats {
     display: none;
   }
+  #launch {
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 @media (max-width: 760px) {
@@ -2493,6 +2654,9 @@ dialog .actions {
     padding: 18px 16px 40px;
     overflow: visible;
   }
+  .workspace-header button {
+    min-height: 42px;
+  }
   .settings,
   .config-fields,
   .config-toggles,
@@ -2511,10 +2675,6 @@ dialog .actions {
   .launch {
     gap: 14px;
   }
-  #launch {
-    width: 100%;
-    justify-content: center;
-  }
   .stages {
     flex-wrap: wrap;
   }
@@ -2527,6 +2687,29 @@ dialog .actions {
   .tabs button {
     padding: 8px 10px;
     font-size: 13.5px;
+  }
+}
+
+@media (max-width: 520px) {
+  .workspace-controls {
+    flex-wrap: wrap;
+  }
+  #primary-field {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .composer,
+  dialog {
+    padding: 14px;
+  }
+  .folder-row button {
+    padding: 7px;
+  }
+  .launch-toggles {
+    gap: 10px 14px;
+  }
+  #prompt-meta {
+    font-size: 12px;
   }
 }
 

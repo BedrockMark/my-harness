@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
-import { resolve, isAbsolute } from 'node:path'
 import {
   names,
   submission,
   assignmentInput,
   controls,
+  multiFolderPlan,
+  scopedPath,
   validatePlan,
   validateSpec,
   type Adapter,
@@ -24,7 +24,8 @@ import {
   type Verdict,
 } from './model.ts'
 import { Store } from './store.ts'
-import { conflicts, startTask, prepare, finishTask, integrate, cleanup } from './workspace.ts'
+import { WorkspaceCatalog } from './workspace-catalog.ts'
+import { conflicts, absolutePaths, startTask, prepare, finishTask, integrate, cleanup } from './workspace.ts'
 import { workerPrompt, lastAttempt, parseOutput, controlPrompt } from './prompts.ts'
 import { limited, previewRoute, resetTime, route, writerPrimary } from './routing.ts'
 
@@ -33,6 +34,7 @@ const uuid = () => randomUUID()
 type Job = { run: Run; task?: Task; abort: AbortController; promise?: Promise<void> }
 export class Engine {
   store: Store
+  workspaces: WorkspaceCatalog
   cfg: Config
   adapter: Adapter
   runs = new Map<string, Run>()
@@ -42,6 +44,7 @@ export class Engine {
   queued = false
   constructor(store: Store, cfg: Config, adapter: Adapter) {
     this.store = store
+    this.workspaces = new WorkspaceCatalog(store)
     this.cfg = cfg
     this.adapter = adapter
   }
@@ -81,6 +84,14 @@ export class Engine {
   }
   async start() {
     for (const r of this.store.all()) {
+      if (!r.workspace_id) {
+        // Group older runs even if their original directory is now offline.
+        const w = this.workspaces.single(r.workspace_path)
+        r.workspace_id = w.id
+        r.workspace_name = w.name
+        r.workspace_folders = [r.workspace_path]
+        this.store.saveRun(r)
+      }
       this.runs.set(r.id, r)
       for (const a of r.attempts.filter((a) => a.status === 'running')) {
         a.status = 'interrupted'
@@ -204,15 +215,12 @@ export class Engine {
   }
   submit(input: Submission) {
     const body = submission.parse(input)
-    if (!isAbsolute(body.workspace_path)) throw Error('Absolute workspace path required')
-    const path = realpathSync(body.workspace_path)
-    if (!statSync(path).isDirectory()) throw Error('Workspace must be a directory')
     const permission = body.permission ?? this.cfg.permission
     if (permission === 'full_auto' && !this.cfg.allowFullAuto) throw Error('full_auto is disabled in config')
     const now = Date.now()
     const r: Run = {
       ...body,
-      workspace_path: path,
+      ...this.workspaces.snapshot(body),
       permission,
       id: uuid(),
       created: now,
@@ -355,8 +363,8 @@ export class Engine {
   blocked(t: Task) {
     const workers = [...this.jobs].filter((j) => j.task)
     if (workers.length >= this.cfg.maxWorkers) return true
-    const paths = (x: Task) => x.owned_paths.map((p) => resolve(x.cwd, p === '*' ? '.' : p).replaceAll('\\', '/'))
-    return workers.some((j) => conflicts(paths(j.task!), paths(t)))
+    const paths = absolutePaths(t)
+    return workers.some((j) => conflicts(absolutePaths(j.task!), paths))
   }
   pump(r: Run) {
     if (r.permission === 'full_auto' && !this.cfg.allowFullAuto)
@@ -527,9 +535,10 @@ export class Engine {
     this.store.record(r, a.status, { ...meta, error: a.error })
   }
   control(r: Run, stage: Control, value: unknown) {
+    const folders = r.workspace_folders ?? [r.workspace_path]
     if (stage === 'intake') {
       const useFastPath = r.fastPath ?? this.cfg.fastPath
-      const s = validateSpec(controls.intake.parse(value), r.workspace_path, useFastPath)
+      const s = validateSpec(controls.intake.parse(value), folders, useFastPath)
       delete r.repair
       r.spec = s
       if (s.questions.length) {
@@ -537,6 +546,7 @@ export class Engine {
         return this.gate(r, 'escalation', s.questions.join('\n'))
       }
       if (useFastPath && s.simple) {
+        const { folder, path } = scopedPath(s.singleFile, folders)
         return this.acceptPlan(
           r,
           {
@@ -544,7 +554,8 @@ export class Engine {
               {
                 id: 'main',
                 goal: s.goal,
-                owned_paths: [s.singleFile],
+                ...(folders.length > 1 ? { folder } : {}),
+                owned_paths: [path],
                 kind: 'implement',
                 provider: null,
                 depends: [],
@@ -559,7 +570,7 @@ export class Engine {
       }
       this.enter(r, 'plan')
     } else if (stage === 'plan') {
-      const parsed = controls.plan.parse(value)
+      const parsed = (folders.length > 1 ? multiFolderPlan : controls.plan).parse(value)
       delete r.repair
       this.acceptPlan(r, parsed, false)
     } else {
@@ -569,7 +580,7 @@ export class Engine {
     }
   }
   acceptPlan(r: Run, plan: Plan, isFastPath = false) {
-    r.tasks = prepare(r, validatePlan(plan, r.workspace_path), this.cfg.worktrees)
+    r.tasks = prepare(r, validatePlan(plan, r.workspace_folders ?? r.workspace_path), this.cfg.worktrees)
     if (isFastPath) {
       for (const t of r.tasks) t.fast = true
     }

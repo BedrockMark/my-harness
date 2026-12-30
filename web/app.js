@@ -1,3 +1,5 @@
+import { folderIcon, folderName, workspaceControls } from './workspaces.js'
+
 const $ = (id) => document.getElementById(id)
 const html = (s) =>
   String(s ?? '').replace(
@@ -16,12 +18,6 @@ const duration = (ms) => {
 const countdown = (until) => {
   const diff = until - Date.now()
   return diff <= 0 ? 'Ready' : duration(diff)
-}
-const folderName = (p) => {
-  const parts = String(p ?? '')
-    .replace(/[\\/]+$/, '')
-    .split(/[\\/]/)
-  return parts.at(-1) || p
 }
 const dot = (s) => '<i class="' + html(s) + '"></i>'
 const pill = (s, label = s) => '<span class="pill ' + html(s) + '">' + dot(s) + html(label) + '</span>'
@@ -408,84 +404,107 @@ function updateStats() {
   $('stats').innerHTML = pills.join('')
 }
 
-function renderRecentWorkspaces() {
-  const seen = new Set()
-  const items = []
-  const add = (raw) => {
-    const clean = String(raw ?? '').replace(/[\\/]+$/, '')
-    const key = clean.toLowerCase()
-    if (!clean || seen.has(key)) return
-    seen.add(key)
-    items.push(clean)
-  }
-  if (status?.workspace) add(status.workspace)
-  for (const r of runs) {
-    add(r.workspace_path)
-    if (items.length >= 4) break
-  }
-  $('recent-workspaces').innerHTML =
-    items.length > 1
-      ? items
-          .map(
-            (w) =>
-              '<button type="button" class="chip-btn" data-workspace="' +
-              html(w) +
-              '" title="' +
-              html(w) +
-              '">' +
-              html(folderName(w)) +
-              '</button>',
-          )
-          .join('')
-      : ''
+const collapsed = new Set()
+try {
+  for (const id of JSON.parse(localStorage.getItem('orca.collapsed') || '[]')) collapsed.add(id)
+} catch {}
+const filteredCollapsed = new Set()
+const showAllRuns = new Set()
+const recentLimit = 5
+let lastQueueMarkup
+function setCollapsed(id, hide, groups = collapsed) {
+  if (hide === groups.has(id)) return
+  if (hide) groups.add(id)
+  else groups.delete(id)
+  if (groups !== collapsed) return
+  try {
+    localStorage.setItem('orca.collapsed', JSON.stringify([...collapsed]))
+  } catch {}
+}
+const workspace = workspaceControls({
+  api,
+  dialog,
+  onChange(id) {
+    setCollapsed(id, false)
+    filteredCollapsed.delete(id)
+    list()
+  },
+  onSave(w, items) {
+    status.workspaces = items
+    setCollapsed(w.id, false)
+    $('filter').value = $('search').value = ''
+    select()
+    $('dialog').addEventListener('close', () => $('prompt').focus(), { once: true })
+  },
+})
+
+function runRow(r) {
+  const progress = r.taskCount ? ' · ' + r.doneCount + '/' + r.taskCount : ''
+  const label = r.gate ? r.gate.replace('_', ' ') : r.status
+  return `<button type="button" data-run="${html(r.id)}" class="${r.status === 'waiting' ? 'is-waiting' : ''}"
+      aria-current="${r.id === selected}" title="${html(r.raw_prompt)}">
+      <strong>${html(r.raw_prompt)}</strong>
+      <span class="run-sub">${dot(r.status)}${html(label + ' · ' + r.stage + progress)}
+        <time title="${html(new Date(r.updated).toLocaleString())}">${clock(r.updated)}</time>
+      </span>
+    </button>`
 }
 
 function list() {
   const filter = $('filter').value
   const q = $('search').value.trim().toLowerCase()
-  const visible = runs.filter((r) => {
-    if (filter && r.status !== filter) return false
-    if (q && !r.raw_prompt.toLowerCase().includes(q) && !r.workspace_path.toLowerCase().includes(q)) return false
-    return true
-  })
-  $('count').textContent = visible.length
-  const focus = document.activeElement?.dataset?.run
-  $('queue').innerHTML =
-    visible
-      .map((r) => {
-        const progress = r.taskCount ? ' · ' + r.doneCount + '/' + r.taskCount : ''
-        const statusLabel = r.gate ? r.gate.replace('_', ' ') : r.status
-        return (
-          '<button type="button" data-run="' +
-          r.id +
-          '" class="' +
-          (r.status === 'waiting' ? 'is-waiting' : '') +
-          '" aria-current="' +
-          (r.id === selected) +
-          '"><strong>' +
-          html(r.raw_prompt) +
-          '</strong><div class="run-sub">' +
-          dot(r.status) +
-          '<span>' +
-          html(statusLabel) +
-          ' · ' +
-          html(r.stage + progress) +
-          '</span><span class="run-folder" title="' +
-          html(r.workspace_path) +
-          '">' +
-          html(folderName(r.workspace_path)) +
-          '</span><time>' +
-          clock(r.updated) +
-          '</time></div></button>'
-        )
-      })
-      .join('') ||
-    '<p class="empty">' +
-      (runs.length ? 'No runs match this filter.' : 'No runs yet. Start a run to track its progress here.') +
-      '</p>'
-  if (focus) document.querySelector('[data-run="' + focus + '"]')?.focus({ preventScroll: true })
+  const matches = (values) => values.some((s) => s?.toLowerCase().includes(q))
+  const groups = new Map()
+  for (const w of status?.workspaces ?? [])
+    groups.set(w.id, { ...w, matches: matches([w.name, ...w.folders]), rows: [] })
+  let count = 0
+  for (const r of runs) {
+    if (filter && r.status !== filter) continue
+    const group = groups.get(r.workspace_id)
+    if (!group || (!group.matches && !matches([r.raw_prompt, r.workspace_name, ...r.workspace_folders]))) continue
+    group.rows.push(r)
+    count++
+  }
+  $('count').textContent = count
+  const active = selected ? runs.find((r) => r.id === selected)?.workspace_id : $('workspace').value
+  const folded = q || filter ? filteredCollapsed : collapsed
+  const markup = [...groups.values()]
+    .filter((w) => w.rows.length || (!filter && w.matches))
+    .sort((a, b) => (b.rows[0]?.created || 0) - (a.rows[0]?.created || 0))
+    .map((w) => {
+      const id = html(w.id)
+      const expanded = !folded.has(w.id)
+      const more = !q && !filter && w.rows.length > recentLimit
+      const all = showAllRuns.has(w.id)
+      const rows = more && !all ? w.rows.filter((r, i) => i < recentLimit || r.id === selected) : w.rows
+      const older = more && (all || rows.length < w.rows.length)
+        ? `<button type="button" class="link-btn older" data-older="${id}">${all ? 'Show less' : 'Show ' + (w.rows.length - rows.length) + ' more'}</button>`
+        : ''
+      return `<section class="workspace-group${w.id === active ? ' active' : ''}">
+        <div class="workspace-header">
+          <button type="button" data-toggle-workspace="${id}" aria-expanded="${expanded}"
+            aria-controls="group-${id}" title="${html(w.folders.join('\n'))}">
+            <svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
+            ${folderIcon}<span>${html(w.name)}</span><small>${w.rows.length}</small>
+          </button>
+          <button type="button" data-new-run="${id}" aria-label="New run in ${html(w.name)}" title="New run in ${html(w.name)}">＋</button>
+        </div>
+        <div id="group-${id}" class="group-runs"${expanded ? '' : ' hidden'}>
+          ${rows.map(runRow).join('') || '<small>No runs yet</small>'}${older}
+        </div>
+      </section>`
+    }).join('')
   updateStats()
-  renderRecentWorkspaces()
+  if (markup === lastQueueMarkup) return
+  lastQueueMarkup = markup
+  const queue = $('queue')
+  const focus = queue.contains(document.activeElement) && document.activeElement.dataset
+  queue.innerHTML = markup || '<p class="empty">No runs match this filter.</p>'
+  if (focus) {
+    const [key] = Object.keys(focus)
+    const button = [...queue.querySelectorAll('button')].find((el) => el.dataset[key] === focus[key])
+    button?.focus({ preventScroll: true })
+  }
 }
 
 function quotaTip(label, w) {
@@ -726,6 +745,13 @@ function renderHistory(r) {
   $('history').innerHTML = parts.join('')
 }
 
+function taskFolder(r, t) {
+  return t.folder ? '@' + t.folder + ' ' + folderName(r.workspace_folders[t.folder - 1]) : ''
+}
+function shortHeads(heads) {
+  if (typeof heads === 'string') return heads.slice(0, 7)
+  return Object.entries(heads).map(([path, head]) => folderName(path) + ' ' + head.slice(0, 7)).join(', ')
+}
 function render(r) {
   const done = ['completed', 'aborted'].includes(r.status)
   const gate = r.status === 'waiting' && r.gates.at(-1)
@@ -743,7 +769,7 @@ function render(r) {
     html(r.permission) +
     '</span>' +
     (skippedPlan ? '<span class="pill">Fast path</span>' : '') +
-    (r.merged ? '<span class="pill completed">Merged ' + html(r.merged.slice(0, 7)) + '</span>' : '') +
+    (r.merged ? '<span class="pill completed">Merged ' + html(shortHeads(r.merged)) + '</span>' : '') +
     '<small>' +
     clock(r.created) +
     ' · ' +
@@ -754,11 +780,11 @@ function render(r) {
     '</div></div><h1>' +
     html(r.raw_prompt) +
     '</h1><div class="meta">' +
-    '<button type="button" class="copy-chip" data-copy="' +
-    html(r.workspace_path) +
-    '" data-copy-label="Workspace path" title="Copy workspace path">' +
-    html(r.workspace_path) +
-    '</button>' +
+    '<strong>' + html(r.workspace_name) + '</strong>' +
+    r.workspace_folders.map((dir, i) =>
+      `<button type="button" class="copy-chip" data-copy="${html(dir)}" data-copy-label="Folder path"
+        title="Copy ${i === 0 ? 'primary ' : ''}folder path">${r.workspace_folders.length > 1 ? '@' + (i + 1) + ' ' : ''}${html(dir)}</button>`
+    ).join('') +
     '<button type="button" class="copy-chip" data-copy="' +
     html(r.id) +
     '" data-copy-label="Run ID" title="Copy run ID">' +
@@ -900,7 +926,7 @@ function render(r) {
               kind: 'task',
               id: t.id,
               badge: t.id,
-              goal: t.goal,
+              goal: t.folder ? taskFolder(r, t) + ' · ' + t.goal : t.goal,
               taskKind: t.kind,
               paths: t.owned_paths,
               resolved,
@@ -965,7 +991,7 @@ function render(r) {
   if (showReport) {
     $('report').innerHTML =
       '<div class="report-head"><h3>Final review report' +
-      (r.merged ? ' <span class="pill completed mono">' + html(r.merged.slice(0, 7)) + '</span>' : '') +
+      (r.merged ? ' <span class="pill completed mono">' + html(shortHeads(r.merged)) + '</span>' : '') +
       '</h3><button type="button" class="ghost-btn" data-copy="' +
       html(r.report) +
       '" data-copy-label="Report">Copy</button></div><div class="report-body">' +
@@ -1020,6 +1046,7 @@ function render(r) {
       (t.branch ? '<span class="pill mono" title="Worktree branch">' + html(t.branch) + '</span>' : '') +
       (t.cleaned ? '<span class="pill">cleaned</span>' : '') +
       '</div><div class="path-chips">' +
+      (t.folder ? '<strong>' + html(taskFolder(r, t)) + '</strong>' : '') +
       (t.owned_paths.length
         ? t.owned_paths.map((p) => '<span class="path-chip">' + html(p) + '</span>').join('')
         : '<span class="path-chip">Read only</span>') +
@@ -1072,7 +1099,7 @@ function render(r) {
       : '') +
     (done && hasTrees ? button('cleanup', 'Clean up worktrees') : '') +
     '</div>' +
-    (r.merged ? '<span class="pill completed mono">Merged ' + html(r.merged.slice(0, 10)) + '</span>' : '') +
+    (r.merged ? '<span class="pill completed mono">Merged ' + html(shortHeads(r.merged)) + '</span>' : '') +
     '</div><div id="diff"></div>'
   showDiff(r.tasks.map((t) => ({ task: t.id, branch: t.branch, ...t.result })))
 }
@@ -1083,6 +1110,7 @@ function showDiff(data) {
   container.innerHTML =
     data
       .map((x) => {
+        const task = run?.tasks.find((t) => t.id === x.task)
         const files = String(x.status || '')
           .split('\n')
           .map((s) => s.trim())
@@ -1091,6 +1119,7 @@ function showDiff(data) {
           '<section class="diff-card"><div class="diff-head"><div class="row"><span class="task-id">' +
           html(x.task) +
           '</span>' +
+          (task?.folder ? '<strong>' + html(taskFolder(run, task)) + '</strong>' : '') +
           (x.branch ? '<span class="pill mono">' + html(x.branch) + '</span>' : '') +
           '</div><small>' +
           (files.length ? files.length + ' changed path' + (files.length > 1 ? 's' : '') : 'No file changes') +
@@ -1200,6 +1229,7 @@ async function load() {
   status = s
   health()
   syncCreateControls()
+  workspace.sync(s.workspaces, s.workspace)
   runs = queue
   list()
   if (view === 'config' && configDraft) {
@@ -1239,6 +1269,11 @@ function showTab(name) {
 }
 
 function select(id = '') {
+  const target = runs.find((r) => r.id === id)
+  if (target) {
+    workspace.select(target.workspace_id, target.workspace_path)
+    setCollapsed(target.workspace_id, false)
+  }
   view = id ? 'detail' : 'create'
   selected = id
   run = null
@@ -1887,7 +1922,7 @@ async function act(action, task) {
   if (action === 'clone') {
     const prev = run
     select()
-    $('workspace').value = prev.workspace_path
+    workspace.select(prev.workspace_id, prev.workspace_path)
     $('profile-select').value = prev.profile || ''
     $('provider-select').value = prev.provider || ''
     syncRunModelControls(prev.model || '', prev.effort || '')
@@ -1895,7 +1930,9 @@ async function act(action, task) {
     $('fast').checked = prev.fastPath ?? status?.fastPath ?? true
     $('confirm-plan').checked = prev.confirmPlan ?? status?.confirmPlan ?? true
     updateFlowHints()
-    notice('Pre-filled workspace & run settings', 'ok')
+    const w = status.workspaces.find((item) => item.id === prev.workspace_id)
+    const changed = w.folders.length !== prev.workspace_folders.length || !w.folders.every((p) => prev.workspace_folders.includes(p))
+    notice(changed ? 'Workspace folders changed. Check the current selection before starting.' : 'Pre-filled workspace & run settings', 'ok')
     return
   }
   const url = path(),
@@ -1980,7 +2017,7 @@ async function act(action, task) {
     try {
       const res = await api(url + '/preflight')
       const el = $('gate-preflight')
-      if (el) el.textContent = '✓ Preflight passed — no merge conflicts (' + res.head.slice(0, 7) + ')'
+      if (el) el.textContent = '✓ Preflight passed — no merge conflicts (' + shortHeads(res.head) + ')'
       return notice('Preflight passed. No merge conflicts.', 'ok')
     } catch (e) {
       const el = $('gate-preflight')
@@ -2058,7 +2095,7 @@ async function act(action, task) {
     action === 'cleanup'
       ? '<p>Unmerged branches remain in Git. Removed worktrees can no longer be resumed.</p>'
       : action === 'merge'
-        ? '<p>All reviewed task branches will be fast-forward merged into the current workspace branch.</p>'
+        ? '<p>Each repository will fast-forward to include its reviewed task branches.</p>'
         : '',
     'Confirm',
     async () => {
@@ -2115,8 +2152,10 @@ function ensureGlobalStream(afterSeq) {
 }
 
 $('cancel').onclick = () => $('dialog').close()
-$('filter').onchange = list
-$('search').oninput = list
+$('filter').onchange = $('search').oninput = () => {
+  filteredCollapsed.clear()
+  list()
+}
 $('new').onclick = () => select()
 $('brand').onclick = (e) => {
   e.preventDefault()
@@ -2504,12 +2543,28 @@ document.addEventListener('click', (e) => {
       seg.classList.toggle('active', seg === el)
     return
   }
-  if (el.dataset.workspace) {
-    $('workspace').value = el.dataset.workspace
-    return
+  if (el.dataset.toggleWorkspace) {
+    const id = el.dataset.toggleWorkspace
+    const folded = $('search').value.trim() || $('filter').value ? filteredCollapsed : collapsed
+    setCollapsed(id, !folded.has(id), folded)
+    return list()
+  }
+  if (el.dataset.older) {
+    const id = el.dataset.older
+    if (showAllRuns.has(id)) showAllRuns.delete(id)
+    else showAllRuns.add(id)
+    return list()
+  }
+  if (el.dataset.newRun) {
+    const id = el.dataset.newRun
+    setCollapsed(id, false)
+    filteredCollapsed.delete(id)
+    workspace.select(id, $('workspace').value === id ? $('primary-folder').value : undefined)
+    return select()
   }
   if (el.dataset.quickFilter) {
     $('filter').value = $('filter').value === el.dataset.quickFilter ? '' : el.dataset.quickFilter
+    filteredCollapsed.clear()
     list()
     return
   }
@@ -2659,6 +2714,7 @@ $('create').onsubmit = (e) => {
     const effort = provider ? ($('run-effort').value || undefined) : undefined
     const r = await api('/runs', {
       raw_prompt: data.raw_prompt,
+      workspace_id: data.workspace_id,
       workspace_path: data.workspace_path,
       permission: data.permission,
       fastPath: $('fast').checked,
@@ -2672,6 +2728,7 @@ $('create').onsubmit = (e) => {
     $('prompt-meta').textContent = 'Ctrl + Enter to start'
     $('filter').value = ''
     $('search').value = ''
+    setCollapsed(r.workspace_id, false)
     select(r.id)
   })
 }
@@ -2693,7 +2750,7 @@ async function connect() {
     if (!s.ready) return
     if (!initialized) {
       initialized = true
-      $('workspace').value = String(s.workspace ?? '').replace(/[\\/]+$/, '')
+      workspace.sync(s.workspaces, s.workspace)
       $('fast').checked = s.fastPath
       $('confirm-plan').checked = s.confirmPlan ?? true
       syncCreateControls()

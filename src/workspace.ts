@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, statSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join, resolve, relative, sep, dirname } from 'node:path'
-import { temp, overlaps, ownsPath, inside, type Run, type Task, type Plan, type Change } from './model.ts'
+import { temp, overlaps, ownsPath, inside, folderPath, type Run, type Task, type Plan, type Change } from './model.ts'
 
 const cut = (s: string) => (s.length > 12000 ? s.slice(0, 12000) + '\n… truncated' : s)
 function git(cwd: string, ...args: string[]) {
@@ -34,23 +34,29 @@ export function summary(path: string) {
 export function conflicts(a: string[], b: string[]) {
   return a.some((x) => b.some((y) => overlaps(x, y)))
 }
+export function absolutePaths(t: Task) {
+  return t.owned_paths.map((p) => resolve(t.cwd, p === '*' ? '.' : p).replaceAll('\\', '/'))
+}
 export function prepare(r: Run, plan: Plan, trees: boolean) {
+  const folders = r.workspace_folders ?? [r.workspace_path]
   const writers = plan.tasks.filter((t) => t.owned_paths.length && r.permission !== 'readonly')
-  const top = trees && writers.length > 1 && repo(r.workspace_path)
-  if (top) {
-    git(top, 'rev-parse', '--verify', 'HEAD')
-    for (const [i, a] of writers.entries())
-      for (const b of writers.slice(i + 1)) {
-        if (conflicts(a.owned_paths, b.owned_paths)) throw Error('Overlapping ownership ' + a.id + ' / ' + b.id)
-      }
-  }
+  const repositories = new Map<string, string>()
+  const claimed: { id: string; paths: string[] }[] = []
   return plan.tasks.map((t, i): Task => {
-    const task: Task = { ...t, status: 'pending', cwd: r.workspace_path, handoffs: 0 }
-    if (top && writers.includes(t)) {
-      task.branch = 'orca/' + r.id + '/' + i
-      task.base = git(top, 'rev-parse', 'HEAD')
-      task.cwd = join(temp, 'worktrees', r.id, String(i), relative(top, r.workspace_path))
-    }
+    const cwd = folderPath(folders, t.folder)
+    const task: Task = { ...t, status: 'pending', cwd, handoffs: 0 }
+    if (!trees || writers.length < 2 || !writers.includes(t)) return task
+    if (!repositories.has(cwd)) repositories.set(cwd, repo(cwd))
+    const top = repositories.get(cwd)
+    if (!top) return task
+    const paths = absolutePaths(task)
+    const other = claimed.find((item) => conflicts(item.paths, paths))
+    if (other) throw Error('Overlapping ownership ' + other.id + ' / ' + t.id)
+    claimed.push({ id: t.id, paths })
+    task.repository = top
+    task.branch = 'orca/' + r.id + '/' + i
+    task.base = git(top, 'rev-parse', '--verify', 'HEAD')
+    task.cwd = join(temp, 'worktrees', r.id, String(i), relative(top, cwd))
     return task
   })
 }
@@ -74,11 +80,13 @@ export function startTask(r: Run, t: Task) {
     const dir = treeRoot(r, t)
     if (!existsSync(join(dir, '.git'))) {
       mkdirSync(dirname(dir), { recursive: true })
-      git(r.workspace_path, 'worktree', 'add', '-b', t.branch, dir, t.base!)
+      git(t.repository ?? r.workspace_path, 'worktree', 'add', '-b', t.branch, dir, t.base!)
     }
     if (git(dir, 'branch', '--show-current') !== t.branch) throw Error('Worktree branch changed')
     if (!t.head) {
-      const refs = r.tasks.filter((x) => t.depends.includes(x.id) && x.head).map((x) => x.head!)
+      const refs = r.tasks
+        .filter((x) => x.repository === t.repository && t.depends.includes(x.id) && x.head)
+        .map((x) => x.head!)
       if (refs.length) {
         const head = candidate(dir, refs)
         git(dir, 'merge', '--ff-only', head)
@@ -161,29 +169,36 @@ export function integrate(r: Run, apply = false) {
   const trees = r.tasks.filter((t) => t.branch)
   if (!trees.length || r.merged || trees.some((t) => t.cleaned || !t.head || t.status !== 'done'))
     throw Error('No complete worktrees to merge')
-  const top = repo(r.workspace_path)
-  if (git(top, 'status', '--porcelain')) throw Error('Clean the target working tree before merging')
+  const targets = new Map<string, string[]>()
   for (const t of trees) {
     const dir = treeRoot(r, t)
     if (git(dir, 'rev-parse', 'HEAD') !== t.head || git(dir, 'status', '--porcelain'))
       throw Error('Worktree changed since review ' + t.id)
+    const top = t.repository ?? repo(r.workspace_path)
+    if (!targets.has(top)) targets.set(top, [])
+    targets.get(top)!.push(t.head!)
   }
-  const head = candidate(
-    top,
-    trees.map((t) => t.head!),
-  )
+  // Check every repository before advancing any of their branches.
+  const candidates = [...targets].map(([top, refs]) => {
+    if (git(top, 'status', '--porcelain')) throw Error('Clean the target working tree before merging ' + top)
+    return { top, head: candidate(top, refs) }
+  })
+  const heads = candidates.length === 1
+    ? candidates[0].head
+    : Object.fromEntries(candidates.map(({ top, head }) => [top, head]))
   if (apply) {
-    git(top, 'merge', '--ff-only', head)
-    r.merged = head
+    for (const { top, head } of candidates) git(top, 'merge', '--ff-only', head)
+    r.merged = heads
   }
-  return head
+  return heads
 }
 export function cleanup(r: Run) {
   for (const t of r.tasks.filter((t) => t.branch && !t.cleaned)) {
     const dir = treeRoot(r, t)
-    if (existsSync(join(dir, '.git'))) git(r.workspace_path, 'worktree', 'remove', dir)
+    const top = t.repository ?? r.workspace_path
+    if (existsSync(join(dir, '.git'))) git(top, 'worktree', 'remove', dir)
     // Git refuses to delete an unmerged branch. Preserve it for manual recovery.
-    if (r.merged) git(r.workspace_path, 'branch', '-d', t.branch!)
+    if (r.merged) git(top, 'branch', '-d', t.branch!)
     t.cleaned = true
   }
   const runTreeDir = resolve(temp, 'worktrees', r.id)

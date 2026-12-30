@@ -16,8 +16,8 @@ pnpm orca doctor
 
 Or double-click [start-orca.cmd](start-orca.cmd) on Windows 11 to start the daemon and open the web console in your default browser.
 
-Open [the console](http://127.0.0.1:4789). Choose an absolute workspace path.
-Describe the task and start the run. The terminal can also start a run.
+Open [the console](http://127.0.0.1:4789). Choose a workspace, describe the task and start the run.
+The terminal can also start a run.
 
 ~~~powershell
 pnpm orca run "Add a test for empty input" --workspace E:\work\demo --watch
@@ -29,6 +29,21 @@ Most commands start the daemon if needed. Status and stop leave a stopped daemon
 Use the daemon menu in the browser to reload configuration or stop the service.
 After a full stop, use `pnpm orca start` to serve the page again.
 Use `pnpm start` for a foreground daemon.
+
+## Workspaces
+
+- Click **New workspace**. Name it and browse to a local folder or paste its absolute path.
+  Use **Add folder** for related projects. The first folder is the default.
+- Choose **Primary folder** to start a run in a different folder. Intake, planning and review
+  start there and receive a summary of each folder. Each task runs in one folder.
+  A change spanning two folders needs separate tasks. Paths in a task are relative to its folder.
+- Expand a workspace in **Runs** or use its **＋** to start a run there.
+  Search by workspace, path or prompt. The browser remembers your last selection.
+- The pencil edits a workspace for future runs. SQLite keeps each run's original folder list.
+  Older runs and path-only CLI runs are grouped by their single directory.
+  `pnpm orca workspaces` lists saved IDs. To use one, run
+  `pnpm orca run "Check both projects" --workspace-id ID`.
+  Add `--workspace DIR` to choose a primary folder from that workspace.
 
 ## Supervise a run
 
@@ -76,9 +91,11 @@ pnpm orca cleanup RUN
 
 Parallel Git writers get separate branches based on HEAD.
 Commit any input changes the workers should see first.
-Each worker commits its own paths locally. Dependent writers receive completed dependency commits.
+Each worker commits its own paths locally. Dependent writers receive dependency commits from the same repository.
 Preflight uses Git merge-tree and temporary commit objects. It leaves the target branch and files unchanged.
 Merge needs a clean target and unchanged reviewed trees. Resolve conflicts before retrying.
+For multiple repositories, Orca checks every target before merging. Each repository advances separately.
+If a merge is interrupted, check each repository before retrying.
 At merge confirmation, choose merge, skip or reject. Skip keeps the branches for later.
 Cleanup removes clean worktrees and deletes merged temporary branches. Unmerged branches remain.
 

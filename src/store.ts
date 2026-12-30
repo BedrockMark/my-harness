@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { EventEmitter } from 'node:events'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { names, temp, type Run, type Health, type Provider } from './model.ts'
+import { names, temp, type Run, type Health, type Provider, type Workspace } from './model.ts'
 
 export type Event = { seq: number; time: number; run: string; type: string; data: unknown }
 
@@ -18,6 +18,7 @@ export class Store {
     this.db.exec(
       'PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;' +
         'CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);' +
+        'CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, body TEXT NOT NULL);' +
         'CREATE TABLE IF NOT EXISTS providers(name TEXT PRIMARY KEY, body TEXT NOT NULL);' +
         'CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER, run TEXT, type TEXT, data TEXT);' +
         'CREATE INDEX IF NOT EXISTS replay ON events(run,seq)',
@@ -35,6 +36,22 @@ export class Store {
       .all()
       .map((r) => JSON.parse(String(r.body)))
   }
+  workspaces(): Workspace[] {
+    return this.db
+      .prepare('SELECT body FROM workspaces ORDER BY rowid')
+      .all()
+      .map((r) => JSON.parse(String(r.body)))
+  }
+  saveWorkspace(w: Workspace) {
+    this.db
+      .prepare('INSERT INTO workspaces VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
+      .run(w.id, JSON.stringify(w))
+  }
+  saveRun(run: Run) {
+    this.db
+      .prepare('INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
+      .run(run.id, JSON.stringify(run))
+  }
   record(run: Run | undefined, type: string, data: unknown, save = true) {
     const time = Date.now()
     const id = run?.id ?? ''
@@ -43,9 +60,7 @@ export class Store {
     try {
       if (run && save) {
         run.updated = Math.max(time, run.updated + 1)
-        this.db
-          .prepare('INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
-          .run(id, JSON.stringify(run))
+        this.saveRun(run)
       }
       if (save) {
         const stmt = this.db.prepare('INSERT OR REPLACE INTO providers VALUES (?,?)')

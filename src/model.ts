@@ -123,9 +123,15 @@ export const assignmentInput = z.strictObject({
     .optional(),
 })
 export type AssignmentInput = z.infer<typeof assignmentInput>
+export const workspaceInput = z.strictObject({
+  name: text.max(100),
+  folders: z.array(text).min(1),
+})
+export type Workspace = z.infer<typeof workspaceInput> & { id: string }
 export const submission = z.strictObject({
   raw_prompt: text,
-  workspace_path: text,
+  workspace_id: text.optional(),
+  workspace_path: text.optional(),
   fastPath: z.boolean().optional(),
   confirmPlan: z.boolean().optional(),
   profile: presetSchema.optional(),
@@ -134,7 +140,7 @@ export const submission = z.strictObject({
   effort: z.string().trim().optional(),
   stageOverrides: stageOverridesSchema.optional(),
   permission: permission.optional(),
-})
+}).refine((s) => s.workspace_id || s.workspace_path, 'Choose a workspace')
 export type Submission = z.infer<typeof submission>
 const sourced = z.strictObject({ statement: text, source: text })
 export const intake = z.strictObject({
@@ -356,6 +362,9 @@ export const plan = z.strictObject({
   blockers: z.array(text),
   risks: z.array(text),
 })
+export const multiFolderPlan = plan.extend({
+  tasks: z.array(node.extend({ folder: positive })).min(1).max(8),
+})
 export const review = z.strictObject({
   verdict: z.enum(['approve', 'revise', 'handoff', 'escalate']),
   task: z.string(),
@@ -365,9 +374,9 @@ export const review = z.strictObject({
 export const controls = { intake, plan, review }
 export type Control = keyof typeof controls
 export type Stage = Control | 'work'
-export type Node = z.infer<typeof node>
+export type Node = z.infer<typeof node> & { folder?: number }
 export type Spec = z.infer<typeof intake>
-export type Plan = z.infer<typeof plan>
+export type Plan = Omit<z.infer<typeof plan>, 'tasks'> & { tasks: Node[] }
 export type Verdict = z.infer<typeof review>
 export type QuotaWindow = {
   remaining: number
@@ -434,6 +443,7 @@ export type Task = Node & {
   model?: string
   effort?: string
   assignedBy?: 'user' | 'planner' | 'route'
+  repository?: string
   branch?: string
   base?: string
   head?: string
@@ -452,6 +462,9 @@ export type Gate = {
   task?: string
 }
 export type Run = Submission & {
+  workspace_path: string
+  workspace_name?: string
+  workspace_folders?: string[]
   id: string
   created: number
   updated: number
@@ -466,7 +479,7 @@ export type Run = Submission & {
   attempts: Attempt[]
   revisions: number
   report?: string
-  merged?: string
+  merged?: string | Record<string, string>
   decision?: string
   repair?: { reason: string; session: string; provider: Provider }
   wake?: number
@@ -530,7 +543,22 @@ export function ownsPath(ownedPaths: string[], relPath: string, caseInsensitive 
     return target === prefix || target.startsWith(prefix + '/')
   })
 }
-export function validatePlan(p: Plan, base: string) {
+export function folderPath(folders: string[], folder = 1) {
+  const path = folders[folder - 1]
+  if (!path) throw Error('Unknown workspace folder ' + folder)
+  return path
+}
+// Intake can cite files across roots. Tasks always use paths relative to their own folder.
+export function scopedPath(input: string, folders: string[]) {
+  const prefix = folders.length > 1 && /^@(\d+)[\\/]/.exec(input)
+  if (folders.length > 1 && !prefix) throw Error('Use @N/ to identify the workspace folder for ' + input)
+  const folder = prefix ? Number(prefix[1]) : 1
+  const base = folderPath(folders, folder)
+  const path = owned(base, prefix ? input.slice(prefix[0].length) : input)
+  return { base, folder, path }
+}
+export function validatePlan(p: Plan, workspace: string | string[]) {
+  const folders = typeof workspace === 'string' ? [workspace] : workspace
   const graph = new Map(p.tasks.map((t) => [t.id, t]))
   if (graph.size !== p.tasks.length) throw Error('Duplicate task id')
   const visiting = new Set<string>(),
@@ -544,24 +572,26 @@ export function validatePlan(p: Plan, base: string) {
     t.depends.forEach(visit)
     visiting.delete(id)
     done.add(id)
-    t.owned_paths = t.owned_paths.map((x) => owned(base, x))
+    const directory = folderPath(folders, t.folder)
+    t.owned_paths = t.owned_paths.map((x) => owned(directory, x))
   }
   for (const t of p.tasks) visit(t.id)
   return p
 }
-export function validateSpec(s: Spec, base: string, checkFastPath = true) {
-  if (s.simple && !s.questions.length && checkFastPath) {
-    const p = owned(base, s.singleFile)
-    if (p === '*' || (existsSync(resolve(base, p)) && !statSync(resolve(base, p)).isFile()))
+export function validateSpec(s: Spec, workspace: string | string[], checkFastPath = true) {
+  const folders = typeof workspace === 'string' ? [workspace] : workspace
+  const fast = !s.questions.length && checkFastPath
+  if (s.simple && (fast || s.singleFile.trim())) {
+    const { base: dir, folder, path } = scopedPath(s.singleFile, folders)
+    const file = resolve(dir, path)
+    if (fast && (path === '*' || (existsSync(file) && !statSync(file).isFile())))
       throw Error('Fast path requires one file')
-    s.singleFile = p
-  } else if (s.simple && s.singleFile.trim()) {
-    s.singleFile = owned(base, s.singleFile)
+    s.singleFile = folders.length > 1 ? '@' + folder + '/' + path : path
   }
   for (const fact of s.facts) {
     if (fact.source.startsWith('file:')) {
-      const path = owned(base, fact.source.slice(5))
-      if (!existsSync(resolve(base, path))) throw Error('Unverified file ' + path)
+      const file = scopedPath(fact.source.slice(5), folders)
+      if (!existsSync(resolve(file.base, file.path))) throw Error('Unverified file ' + file.path)
     }
   }
   return s

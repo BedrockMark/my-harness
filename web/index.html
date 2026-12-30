@@ -38,11 +38,18 @@
 
     <div id="layout">
       <aside>
-        <button id="new" class="primary ts-button" type="button">
-          <span class="plus" aria-hidden="true">＋</span>
-          <span>New run</span>
-          <kbd class="kbd-light" aria-hidden="true">N</kbd>
-        </button>
+        <div class="row new-actions">
+          <button id="new" class="primary ts-button" type="button">
+            <span class="plus" aria-hidden="true">＋</span>
+            <span>New run</span>
+            <kbd class="kbd-light" aria-hidden="true">N</kbd>
+          </button>
+          <button id="add-workspace" type="button" title="New workspace" aria-label="New workspace">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM9.5 13h6m-3-3v6" />
+            </svg>
+          </button>
+        </div>
 
         <div class="queue-header">
           <div class="row">
@@ -60,7 +67,7 @@
             <input
               id="search"
               type="search"
-              placeholder="Search runs or folder… (/)"
+              placeholder="Search runs and workspaces… (/)"
               aria-label="Search runs"
               autocomplete="off"
             />
@@ -79,29 +86,39 @@
       </aside>
 
       <main>
-        <button id="back" type="button">‹ Runs &amp; providers</button>
+        <button id="back" type="button">‹ Workspaces &amp; runs</button>
 
         <form id="create">
           <div class="create-head">
             <h1 class="ts-title">New run</h1>
-            <p id="create-sub" class="lead">
-              Local subscription orchestration across Claude, Codex and Antigravity CLI.
-            </p>
+            <button id="new-workspace" class="ghost-btn" type="button">＋ New workspace</button>
           </div>
 
-          <div class="field-group">
-            <label for="workspace">Workspace</label>
-            <input
-              id="workspace"
-              name="workspace_path"
-              required
-              spellcheck="false"
-              placeholder="Absolute folder path (e.g. E:\projects\app)"
-            />
-            <div id="recent-workspaces" class="chips" aria-label="Recent workspaces"></div>
+          <div class="workspace-picker">
+            <div class="workspace-controls">
+              <div class="workspace-choice">
+                <label for="workspace">Workspace</label>
+                <div class="workspace-select">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+                  </svg>
+                  <select id="workspace" name="workspace_id" required></select>
+                </div>
+              </div>
+              <label id="primary-field" hidden>
+                Primary folder
+                <select id="primary-folder" name="workspace_path"></select>
+              </label>
+              <button id="edit-workspace" type="button" title="Edit workspace" aria-label="Edit workspace">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m15 5 4 4M4 16 17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1Z" />
+                </svg>
+              </button>
+            </div>
+            <div id="workspace-paths" class="hint-text"></div>
           </div>
 
-          <div class="field-group">
+          <div class="composer">
             <div class="label-row">
               <label for="prompt">Task</label>
               <span id="prompt-meta" class="hint-text">Ctrl + Enter to start</span>
@@ -109,10 +126,24 @@
             <textarea
               id="prompt"
               name="raw_prompt"
-              placeholder="Describe what to change, constraints, and how to verify the result…"
+              placeholder="What should Orca work on?"
               required
-              rows="7"
+              rows="5"
             ></textarea>
+            <div class="row launch">
+              <div class="launch-toggles">
+                <label class="toggle-label" title="Skip planning and confirmation for simple single-file tasks">
+                  <input type="checkbox" id="fast" /> Fast path
+                </label>
+                <label class="toggle-label" title="Review tasks and models before work starts">
+                  <input type="checkbox" id="confirm-plan" /> Confirm plan
+                </label>
+              </div>
+              <button id="launch" class="primary ts-button" type="submit">
+                <span>Start run</span>
+                <kbd class="kbd-light" aria-hidden="true">Ctrl ↵</kbd>
+              </button>
+            </div>
           </div>
 
           <div class="options-card">
@@ -129,7 +160,7 @@
               <label>
                 Preferred provider
                 <select name="provider" id="provider-select">
-                  <option value="">Automatic (by stage &amp; task kind)</option>
+                  <option value="">Automatic</option>
                   <option value="codex">codex</option>
                   <option value="claude">claude</option>
                   <option value="agy">agy</option>
@@ -163,28 +194,6 @@
               </label>
             </div>
 
-            <div class="row launch">
-              <div class="launch-toggles">
-                <label class="toggle-label">
-                  <input type="checkbox" id="fast" />
-                  <span>
-                    <strong>Fast path</strong>
-                    <small>Skip planning &amp; confirmation for 1-file tasks (uses fast route)</small>
-                  </span>
-                </label>
-                <label class="toggle-label">
-                  <input type="checkbox" id="confirm-plan" />
-                  <span>
-                    <strong>Confirm plan</strong>
-                    <small>Pause after planning to review or override task models</small>
-                  </span>
-                </label>
-              </div>
-              <button id="launch" class="primary ts-button" type="submit">
-                <span>Start run</span>
-                <kbd class="kbd-light" aria-hidden="true">Ctrl ↵</kbd>
-              </button>
-            </div>
           </div>
 
           <section id="flow" aria-label="Run stages">
@@ -438,7 +447,7 @@
       </main>
     </div>
 
-    <dialog id="dialog">
+    <dialog id="dialog" aria-labelledby="title">
       <form id="action">
         <h2 id="title"></h2>
         <div id="fields"></div>
@@ -448,6 +457,25 @@
         </div>
         <p id="problem" role="alert"></p>
       </form>
+    </dialog>
+
+    <dialog id="folder-dialog" aria-labelledby="folder-title">
+      <h2 id="folder-title">Choose folder</h2>
+      <form id="navigate-folder" class="row">
+        <input id="folder-location" required aria-label="Folder path" spellcheck="false" autocomplete="off" />
+        <button type="submit">Go</button>
+      </form>
+      <div class="folder-shortcuts">
+        <button type="button" id="folder-up">Up one level</button>
+        <button type="button" id="folder-home">Home</button>
+        <button type="button" id="folder-root">Orca</button>
+      </div>
+      <div id="folder-entries" aria-label="Subfolders"></div>
+      <p role="alert" id="folder-error"></p>
+      <div class="actions">
+        <button type="button" id="folder-cancel">Cancel</button>
+        <button type="button" id="folder-choose" class="primary">Select folder</button>
+      </div>
     </dialog>
 
     <div role="status" id="notice" hidden></div>
