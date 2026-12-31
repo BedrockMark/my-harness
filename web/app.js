@@ -382,7 +382,7 @@ function updateStats() {
   const waiting = runs.filter((r) => r.status === 'waiting').length
   const running = runs.filter((r) => r.status === 'running').length
   const cooling = status
-    ? Object.values(status.health).filter((h) => h.cooldown_until > Date.now()).length
+    ? Object.values(status.health).filter((h) => effectiveCooldownUntil(h) > Date.now()).length
     : 0
   const pills = []
   if (waiting)
@@ -553,58 +553,78 @@ function list() {
   }
 }
 
-function quotaTip(label, w) {
-  if (!w || !Number.isFinite(w.remaining)) return label + ': unavailable'
-  const parts = [label + ' remaining: ' + w.remaining + '%']
-  if (w.resetAt && w.resetAt > Date.now()) {
-    parts.push('resets in ' + duration(w.resetAt - Date.now()) + ' (' + clock(w.resetAt) + ')')
-  }
-  return parts.join(' · ')
+const resetIcon = `<svg class="icon quota-clock" viewBox="0 0 20 20" aria-hidden="true">
+  <circle cx="10" cy="10" r="8"/><path d="M10 5.5V10l3 2"/>
+</svg>`
+
+function resetDuration(ms) {
+  const hours = Math.floor(ms / 3600_000)
+  return hours >= 24 ? Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h' : duration(Math.max(1000, ms))
 }
 
-function quotaBar(shortLabel, fullLabel, w) {
-  if (!w || !Number.isFinite(w.remaining)) {
-    return (
-      '<div class="quota-item empty" title="' +
-      html(fullLabel + ': unavailable') +
-      '"><span class="quota-label">' +
-      html(shortLabel) +
-      '</span><progress class="quota-bar" value="0" max="100" aria-label="' +
-      html(fullLabel + ' remaining') +
-      '"></progress><span class="quota-val">--</span></div>'
-    )
+function cooldownText(until) {
+  return `<span data-until="${until}">${resetDuration(until - Date.now())} left</span>`
+}
+
+function quotaBar(label, name, w, span, now, retry) {
+  const pct = w ? Math.max(0, Math.min(100, Math.round(w.remaining))) : 0
+  const tone = !w ? 'empty' : pct <= 15 ? 'low' : pct <= 40 ? 'mid' : 'ok'
+  const value = w ? pct + '%' : '--'
+  let tip = name + (w ? ' remaining: ' + value : ': unavailable')
+  let timer = ''
+  const until = w?.resetAt ?? (w?.remaining === 0 ? retry?.until : undefined)
+  if (until > now) {
+    const action = w.resetAt ? 'reset' : 'retry'
+    const max = w.resetAt ? span : retry.span
+    const time = resetDuration(until - now)
+    tip += ' · ' + action + ' at ' + new Date(until).toLocaleString()
+    timer = `${resetIcon}
+      <progress class="quota-bar quota-reset" data-until="${until}" value="${Math.min(until - now, max)}" max="${max}"
+        aria-label="Time until ${name} ${action}" aria-valuetext="${time}"></progress>
+      <span class="quota-time">${time}</span>`
   }
-  const pct = Math.max(0, Math.min(100, Math.round(w.remaining)))
-  const tone = pct <= 15 ? 'low' : pct <= 40 ? 'mid' : 'ok'
-  return (
-    '<div class="quota-item" title="' +
-    html(quotaTip(fullLabel, w)) +
-    '"><span class="quota-label">' +
-    html(shortLabel) +
-    '</span><progress class="quota-bar ' +
-    tone +
-    '" value="' +
-    pct +
-    '" max="100" aria-label="' +
-    html(fullLabel + ' remaining') +
-    '"></progress><span class="quota-val ' +
-    tone +
-    '">' +
-    pct +
-    '%</span></div>'
-  )
+  return `<div class="quota-item ${tone}" title="${html(tip)}">
+    <span class="quota-label">${label}</span>
+    <progress class="quota-bar ${tone}" value="${pct}" max="100" aria-label="${name} remaining"
+      aria-valuetext="${w ? value : 'Unavailable'}"></progress>
+    <span class="quota-val ${tone}">${value}</span>
+    ${timer}
+  </div>`
+}
+
+function quotaBars(h, now = Date.now()) {
+  if (!h?.available) return ''
+  const q = h.quota
+  const fiveHour = activeQuotaWindow(q?.fiveHour, q?.updated, now)
+  const weekly = activeQuotaWindow(q?.weekly, q?.updated, now)
+  const limited = h.limited_since && h.cooldown_until > now
+  if (!limited && !fiveHour && !weekly) return ''
+  const retry = limited
+    ? { until: h.cooldown_until, span: h.cooldown_until - h.limited_since }
+    : { until: q.updated + quotaFallbackTtlMs, span: quotaFallbackTtlMs }
+  if (limited && fiveHour?.remaining !== 0 && weekly?.remaining !== 0) {
+    // An unspecified limit only tells us when we can retry, not which window ran out.
+    return quotaBar('Quota', 'Quota', { remaining: 0 }, retry.span, now, retry)
+  }
+  return quotaBar('5h', '5h window', fiveHour, 5 * 3600_000, now, retry) +
+    quotaBar('7d', 'Weekly window', weekly, 7 * 86400_000, now, retry)
 }
 
 function health() {
   if (!status) return
+  const now = Date.now()
   $('online').textContent = status.ready ? 'Connected' : 'Starting'
   $('port-tag').textContent = status.port ? ':' + status.port : ''
   $('led').className = status.ready ? 'ready' : ''
   $('health').innerHTML = Object.entries(status.health)
     .map(([p, h]) => {
       const cfg = status.providers?.[p]
-      const cooling = effectiveCooldownUntil(h) > Date.now()
-      const hasQuota = h.available && !!(h.quota?.fiveHour || h.quota?.weekly)
+      const until = effectiveCooldownUntil(h, now)
+      const cooling = until > now
+      const bars = quotaBars(h, now)
+      // Quota timers are shown below their bars. Keep other cooldowns in the header.
+      const showCooldown = cooling && h.cooldown_until === until && !h.limited_since
+      const detail = showCooldown ? cooldownText(until) : !bars ? html(h.available ? h.detail : 'Unavailable') : ''
       return (
         '<div class="provider">' +
         dot(!h.available ? 'offline' : cooling ? 'cooldown' : 'ready') +
@@ -621,14 +641,9 @@ function health() {
             ? '<span class="provider-model">' + html(cfg.effort) + '</span>'
             : '') +
         (cfg?.allowApiKey ? '<span class="provider-api" title="API key fallback enabled">API</span>' : '') +
-        (cooling ? '<small>' + countdown(effectiveCooldownUntil(h)) + ' left</small>' : !hasQuota ? '<small>' + (!h.available ? 'Unavailable' : html(h.detail)) + '</small>' : '') +
-        (hasQuota
-          ? '<div class="provider-quotas">' +
-            quotaBar('5h', '5h window', h.quota.fiveHour) +
-            quotaBar('7d', 'Weekly window', h.quota.weekly) +
-            '</div>'
-          : '') +
+        (detail ? '<small>' + detail + '</small>' : '') +
         (cooling ? button('clear', 'Clear', p) : '') +
+        (bars ? '<div class="provider-quotas">' + bars + '</div>' : '') +
         (!h.available ? '<small class="reason">' + html(h.detail) + '</small>' : '') +
         '</div>'
       )
@@ -679,7 +694,7 @@ function renderCooldown(r) {
     box.replaceChildren()
     return
   }
-  const cooling = Object.entries(status?.health ?? {}).filter(([, h]) => h.cooldown_until > Date.now())
+  const cooling = Object.entries(status?.health ?? {}).filter(([, h]) => effectiveCooldownUntil(h) > Date.now())
   box.hidden = false
   box.innerHTML =
     '<div><strong>All eligible providers are cooling down</strong><div>' +
@@ -1582,18 +1597,11 @@ function renderConfigBanner() {
 
 function providerConfigStatusHtml(p, enabled) {
   const h = status?.health?.[p]
-  const cooling = h && h.cooldown_until > Date.now()
-  const stateCls = !enabled ? 'offline' : !h?.available ? 'offline' : cooling ? 'cooldown' : 'ready'
-  const stateText = !enabled
-    ? 'Disabled'
-    : !h
-      ? 'Unknown'
-      : !h.available
-        ? h.detail || 'Unavailable'
-        : cooling
-          ? 'Cooldown (' + countdown(h.cooldown_until) + ')'
-          : h.detail || 'Ready'
-  return dot(stateCls) + '<span>' + html(stateText) + '</span>'
+  if (!enabled) return dot('offline') + '<span>Disabled</span>'
+  if (!h?.available) return dot('offline') + '<span>' + html(h ? h.detail || 'Unavailable' : 'Unknown') + '</span>'
+  const until = effectiveCooldownUntil(h)
+  if (until > Date.now()) return dot('cooldown') + '<span>Cooldown (' + cooldownText(until) + ')</span>'
+  return dot('ready') + '<span>' + html(h.detail || 'Ready') + '</span>'
 }
 
 function updateConfigProviderStatuses() {
@@ -1604,6 +1612,7 @@ function updateConfigProviderStatuses() {
     card.classList.toggle('is-disabled', !enabled)
     const statusEl = card.querySelector('[data-cfg-pstatus]')
     if (statusEl) statusEl.innerHTML = providerConfigStatusHtml(p, enabled)
+    card.querySelector('.provider-cfg-quotas').innerHTML = quotaBars(status?.health?.[p])
   }
 }
 
@@ -1614,7 +1623,6 @@ function renderConfigProviders() {
     .map((p) => {
       const cfg = configDraft.providers[p]
       const catalog = providerModels(p)
-      const q = status?.health?.[p]?.quota
       const effOpts = effortOptionsHtml(p, cfg.model, cfg.effort, 'CLI default')
       return (
         '<div class="provider-cfg-card' +
@@ -1632,12 +1640,7 @@ function renderConfigProviders() {
         '">' +
         providerConfigStatusHtml(p, cfg.enabled) +
         '</span></div>' +
-        (q
-          ? '<div class="provider-cfg-quotas">' +
-            quotaBar('5h', '5h window', q.fiveHour) +
-            quotaBar('7d', 'Weekly window', q.weekly) +
-            '</div>'
-          : '') +
+        '<div class="provider-cfg-quotas">' + quotaBars(status?.health?.[p]) + '</div>' +
         '<div class="provider-cfg-fields"><label>CLI command<input type="text" class="mono-input" spellcheck="false" required data-cfg-pfield="command" value="' +
         html(cfg.command) +
         '" /></label><label>Default model<select data-cfg-pmodel="1">' +
@@ -2841,16 +2844,30 @@ async function connect() {
   }
 }
 
-// Tick cooldown countdowns locally every second only when something is cooling down.
+// Keep reset timers moving even when providers are ready. Leave focused controls intact.
 setInterval(() => {
   if (!status) return
-  const hasCooldown =
-    Object.values(status.health).some((h) => h.cooldown_until > Date.now()) || run?.status === 'cooldown'
-  if (hasCooldown) {
-    health()
-    if (view === 'config') updateConfigProviderStatuses()
-    if (run?.status === 'cooldown') renderCooldown(run)
+  const now = Date.now()
+  const timers = view === 'config' ? '[data-until]' : '#health [data-until]'
+  for (const el of document.querySelectorAll(timers)) {
+    const left = Number(el.dataset.until) - now
+    if (left <= 0) {
+      health()
+      if (view === 'config') updateConfigProviderStatuses()
+      break
+    }
+    if (el.matches('progress')) {
+      el.value = Math.min(left, el.max)
+      const time = resetDuration(left)
+      if (el.nextElementSibling.textContent !== time) {
+        el.nextElementSibling.textContent = time
+        el.setAttribute('aria-valuetext', time)
+      }
+    } else {
+      el.textContent = resetDuration(left) + ' left'
+    }
   }
+  if (run?.status === 'cooldown') renderCooldown(run)
 }, 1000)
 
 connect()

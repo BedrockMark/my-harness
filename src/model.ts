@@ -416,6 +416,7 @@ export type Health = {
   failures: number
   strikes: number
   cooldown_until: number
+  limited_since?: number
   quota?: Quota
   models?: ModelOption[]
 }

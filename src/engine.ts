@@ -14,6 +14,7 @@ import {
   type Config,
   type Control,
   type Gate,
+  type Health,
   type Plan,
   type Provider,
   type Run,
@@ -27,10 +28,22 @@ import { Store } from './store.ts'
 import { WorkspaceCatalog } from './workspace-catalog.ts'
 import { conflicts, absolutePaths, startTask, prepare, finishTask, integrate, cleanup } from './workspace.ts'
 import { workerPrompt, lastAttempt, parseOutput, controlPrompt } from './prompts.ts'
-import { limited, previewRoute, resetTime, route, writerPrimary } from './routing.ts'
+import { activeQuotaWindow, limited, previewRoute, resetTime, route, writerPrimary } from './routing.ts'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 2000)
 const uuid = () => randomUUID()
+const quotaWindows = ['fiveHour', 'weekly'] as const
+
+function pruneQuota(h: Health, clearExhausted = false) {
+  if (!h.quota) return
+  const now = Date.now()
+  for (const key of quotaWindows) {
+    const w = activeQuotaWindow(h.quota[key], h.quota.updated, now)
+    if (!w || (clearExhausted && w.remaining === 0)) delete h.quota[key]
+  }
+  if (!h.quota.fiveHour && !h.quota.weekly) delete h.quota
+}
+
 type Job = { run: Run; task?: Task; abort: AbortController; promise?: Promise<void> }
 export class Engine {
   store: Store
@@ -65,12 +78,7 @@ export class Engine {
           } else if (p !== 'claude') {
             delete h.quota
           }
-          if (h.quota) {
-            const now = Date.now()
-            if (h.quota.fiveHour?.resetAt && h.quota.fiveHour.resetAt <= now) delete h.quota.fiveHour
-            if (h.quota.weekly?.resetAt && h.quota.weekly.resetAt <= now) delete h.quota.weekly
-            if (!h.quota.fiveHour && !h.quota.weekly) delete h.quota
-          }
+          pruneQuota(h)
         } catch (err) {
           h.detail = message(err)
           h.available = false
@@ -110,7 +118,10 @@ export class Engine {
     await Promise.all([...this.jobs].map((j) => j.promise))
   }
   clear(p: Provider) {
-    Object.assign(this.store.health[p], { cooldown_until: 0, strikes: 0, failures: 0 })
+    const health = this.store.health[p]
+    Object.assign(health, { cooldown_until: 0, strikes: 0, failures: 0 })
+    delete health.limited_since
+    pruneQuota(health, true)
     this.store.record(undefined, 'clear', { provider: p })
     this.schedule()
   }
@@ -468,6 +479,7 @@ export class Engine {
       stage,
     }
     let output: string
+    let quotaResetAt = 0
     try {
       output = await this.adapter.execute({
         ...input,
@@ -488,7 +500,16 @@ export class Engine {
         },
         quota: (patch) => {
           if (abort.signal.aborted) return
-          health.quota = { ...health.quota, ...patch, updated: Date.now() }
+          pruneQuota(health)
+          const quota = { ...health.quota, updated: Date.now() }
+          for (const key of quotaWindows) {
+            const w = patch[key]
+            if (!w) continue
+            // A partial event can omit the reset reported by an earlier one.
+            quota[key] = { ...quota[key], ...w }
+            if (w.remaining === 0) quotaResetAt = Math.max(quotaResetAt, quota[key].resetAt ?? 0)
+          }
+          health.quota = quota
           this.store.record(undefined, 'doctor', this.store.health)
         },
       })
@@ -503,11 +524,14 @@ export class Engine {
         a.error = message(e)
         a.status = 'failed'
         if (t) t.status = 'pending'
+        const rejected = limited(a.error)
         if (/not logged in|unauthenticated|sign in required|please log in|ENOENT/i.test(a.error)) {
           health.available = false
           health.detail = a.error
-        } else if (limited(a.error) || ++health.failures >= this.cfg.maxFailures) {
-          health.cooldown_until = resetTime(a.error, health.strikes++)
+        } else if (rejected || ++health.failures >= this.cfg.maxFailures) {
+          // Some CLIs report a limit without identifying a 5h or weekly window.
+          health.limited_since = rejected ? a.end : undefined
+          health.cooldown_until = resetTime(a.error, health.strikes++, a.end, rejected ? quotaResetAt : 0)
           health.failures = 0
         }
         if (r.repair) this.gate(r, 'escalation', a.error)

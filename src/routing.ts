@@ -51,10 +51,10 @@ function isAutoReason(reason: string) {
 }
 
 export const limited = (s: string) =>
-  /\b429\b|rate[ _-]?limit|usage[ _-]?limit|\bquota\b|RESOURCE_EXHAUSTED|too many requests|out of credits|额度耗尽|限流/i.test(
+  /\b429\b|rate[ _-]?limit|usage[ _-]?limit|\bquota\b|RESOURCE_EXHAUSTED|too many requests|out of credits|(?:hit|reached) your (?:session |weekly )?limit\b|额度耗尽|限流/i.test(
     s,
   )
-export function resetTime(reason: string, strikes: number, now = Date.now()) {
+export function resetTime(reason: string, strikes: number, now = Date.now(), quotaResetAt = 0) {
   const match =
     /(?:reset(?:s|sat|sat_ms)?|retry[- ]?after|try again|available)(?:\s+(?:at|in|on))?["\s:=]+([^",\n]+)/i
       .exec(reason)?.[1]
@@ -76,6 +76,7 @@ export function resetTime(reason: string, strikes: number, now = Date.now()) {
       until = date.getTime() + (date.getTime() <= now ? 86400000 : 0)
     } else until = Date.parse(match)
   }
+  if (!(until > now)) until = quotaResetAt
   return until > now ? Math.min(now + 86400000, until) : now + 900000 * 2 ** Math.min(2, strikes)
 }
 export function writerPrimary<T extends { owned_paths: string[] }>(

@@ -17,8 +17,9 @@ import {
 } from '../src/model.ts'
 import { Store } from '../src/store.ts'
 import { Engine } from '../src/engine.ts'
+import { decoder } from '../src/adapters.ts'
 import { integrate } from '../src/workspace.ts'
-import { auditModelCatalog, resetTime } from '../src/routing.ts'
+import { auditModelCatalog, effectiveCooldownUntil, resetTime } from '../src/routing.ts'
 
 // Non-Git fixtures live under the project's ignored temp directory.
 process.env.GIT_CEILING_DIRECTORIES = temp
@@ -129,6 +130,7 @@ test('clarify → approval → parallel writers + path lock → 429 → handoff 
   assert.equal(a[2].resume, a[1].session)
   assert.equal(a[1].provider, 'claude')
   assert(store.health.codex.cooldown_until > Date.now())
+  assert(store.health.codex.limited_since)
   assert.equal(mock.requests.at(-1)?.provider, 'agy')
   const events = store.replay(0, r.id)
   assert.deepEqual(store.replay(events[2].seq, r.id), events.slice(3))
@@ -271,6 +273,7 @@ test('two consecutive failures open the circuit and transfer only compact eviden
   await until(r, 'completed')
   assert.equal(r.tasks[0].handoffs, 1)
   assert(store.health.codex.cooldown_until > Date.now())
+  assert.equal(store.health.codex.limited_since, undefined)
   const handoff = mock.requests.find((q) => q.stage === 'work' && q.provider === 'claude')!
   assert.match(handoff.prompt, /transient failure/)
   assert.match(handoff.prompt, /A a.txt/)
@@ -468,6 +471,32 @@ test('cooldown fallback does not leak previous provider model/effort and mid-run
   const fallbackReq = mock.requests.find((q) => q.task === 'a' && q.provider === 'claude')!
   assert.equal(fallbackReq.model, 'opus')
   assert.equal(fallbackReq.effort, 'high')
+})
+
+test('Claude rejection keeps the known reset, survives Check and can be cleared for a retry', async (ctx) => {
+  const { engine, store, cfg, start } = await setup(ctx, (q) => {
+    if (q.provider === 'claude') {
+      decoder(q).line(JSON.stringify({
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day' },
+      }))
+    }
+    return { ...spec, questions: ['Confirm?'] }
+  })
+  cfg.routes.intake = ['claude', 'agy']
+  const h = store.health.claude
+  const now = Date.now()
+  const resetAt = now + 120_000
+  const fiveHour = { remaining: 63, resetAt: now + 3600_000 }
+  h.quota = { fiveHour, weekly: { remaining: 2, resetAt }, updated: now }
+  await until(start(), 'waiting')
+  await engine.doctor()
+  assert.deepEqual(h.quota.weekly, { remaining: 0, resetAt })
+  assert.deepEqual(h.quota.fiveHour, fiveHour)
+  assert.equal(effectiveCooldownUntil(h), resetAt)
+  engine.clear('claude')
+  assert.equal(effectiveCooldownUntil(h), 0)
+  assert.deepEqual(h.quota.fiveHour, fiveHour)
 })
 
 test('quota-aware routing skips 0% exhausted window, applies burstGuardPct, and prunes expired quota', async (ctx) => {

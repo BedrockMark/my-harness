@@ -174,25 +174,22 @@ export function parseCodexModels(payload: unknown): ModelOption[] {
 
 export function parseClaudeRateLimit(info: any): Partial<Pick<Quota, 'fiveHour' | 'weekly'>> | undefined {
   if (!info || typeof info !== 'object') return undefined
-  const toWindow = (u: unknown, reset: unknown): QuotaWindow | undefined => {
+  const toWindow = (window: any, fallbackReset?: number): QuotaWindow | undefined => {
+    // A rejection is authoritative even when the last utilization is stale or omitted.
+    const u = window?.status === 'rejected' ? 1 : window?.utilization
     if (typeof u !== 'number' || !Number.isFinite(u)) return undefined
     const pct = u <= 1 ? (1 - u) * 100 : 100 - u
-    const resetAt = parseResetMs(reset)
+    const resetAt = parseResetMs(window.resetsAt ?? window.resets_at) ?? fallbackReset
     return { remaining: clampPct(pct), ...(resetAt ? { resetAt } : {}) }
   }
   const out: Partial<Pick<Quota, 'fiveHour' | 'weekly'>> = {}
-  const unified = info.unifiedWindows
-  if (unified && typeof unified === 'object') {
-    const fh = toWindow(unified.five_hour?.utilization, unified.five_hour?.resets_at ?? unified.five_hour?.resetsAt)
-    const wk = toWindow(unified.seven_day?.utilization, unified.seven_day?.resets_at ?? unified.seven_day?.resetsAt)
-    if (fh) out.fiveHour = fh
-    if (wk) out.weekly = wk
-  }
-  if (typeof info.utilization === 'number') {
-    const w = toWindow(info.utilization, info.resetsAt ?? info.resets_at)
-    const kind = String(info.rateLimitType ?? info.rate_limit_type ?? '').toLowerCase()
-    if (w && /five|5h/.test(kind)) out.fiveHour = w
-    else if (w && /seven|week|7d/.test(kind)) out.weekly = w
+  const unified = info.unifiedWindows ?? info.unified_windows
+  const kind = String(info.rateLimitType ?? info.rate_limit_type ?? '').toLowerCase()
+  const key = /five|5h/.test(kind) ? 'fiveHour' : /seven|week|7d/.test(kind) ? 'weekly' : undefined
+  for (const [name, window] of [['fiveHour', unified?.five_hour], ['weekly', unified?.seven_day]] as const) {
+    const reset = parseResetMs(window?.resetsAt ?? window?.resets_at)
+    const value = (key === name && toWindow(info, reset)) || toWindow(window)
+    if (value) out[name] = value
   }
   return out.fiveHour || out.weekly ? out : undefined
 }
@@ -472,15 +469,18 @@ export function decoder(q: Request) {
       session = id
       q.emit({ type: 'session', value: id })
     }
+    if (e.type === 'rate_limit_event') {
+      const info = e.rate_limit_info
+      const patch = parseClaudeRateLimit(info)
+      if (patch) q.quota?.(patch)
+      if (info?.status === 'rejected') {
+        const resetAt = parseResetMs(info.resetsAt ?? info.resets_at)
+        throw Error(resetAt ? 'Rate limit resetsAt ' + resetAt : 'Rate limit')
+      }
+    }
     if (e.type === 'error' || e.type === 'turn.failed' || e.is_error || e.result?.status === 'ERROR') {
       error = String(e.error?.message ?? e.message ?? e.result?.error ?? e.result ?? e.error ?? s)
       if (limited(error) || e.type !== 'error') throw Error(error)
-    }
-    if (e.type === 'rate_limit_event') {
-      const patch = parseClaudeRateLimit(e.rate_limit_info)
-      if (patch) q.quota?.(patch)
-      if (e.rate_limit_info?.status === 'rejected')
-        throw Error('Rate limit resetsAt ' + e.rate_limit_info.resetsAt)
     }
     if (q.provider === 'codex') {
       if (e.type === 'turn.completed') error = ''

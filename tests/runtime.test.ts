@@ -174,7 +174,8 @@ test('HTTP submission, replay by cursor, authentication of local requests, gatin
   assert.equal(engine.get(id).status, 'aborted')
   assert(!existsSync(join(temp, 'a.txt')))
 })
-test('CLI quota parsers for agy, codex, and claude rate_limit_event', async () => {
+test('CLI quota parsers for agy, codex, and claude rate_limit_event', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 29) })
   const agyOut = JSON.stringify({
     status: 'SUCCESS',
     command: {
@@ -250,6 +251,37 @@ test('CLI quota parsers for agy, codex, and claude rate_limit_event', async () =
     }),
   )
   assert.deepEqual(patches, [{ fiveHour: { remaining: 75, resetAt: 1800000000000 } }])
+  assert.throws(
+    () =>
+      stream.line(
+        JSON.stringify({
+          type: 'rate_limit_event',
+          rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resets_at: 1800000000 },
+        }),
+      ),
+    /Rate limit resetsAt 1800000000000/,
+  )
+  assert.deepEqual(patches.at(-1), { fiveHour: { remaining: 0, resetAt: 1800000000000 } })
+  assert.deepEqual(
+    parseClaudeRateLimit({
+      status: 'rejected',
+      rate_limit_type: 'seven_day',
+      utilization: 0.98,
+      unifiedWindows: {
+        five_hour: { utilization: 0.4, resets_at: 1800000000 },
+        seven_day: { utilization: 0.97, resets_at: 1800500000 },
+      },
+    }),
+    {
+      fiveHour: { remaining: 60, resetAt: 1800000000000 },
+      weekly: { remaining: 0, resetAt: 1800500000000 },
+    },
+  )
+  assert.equal(parseClaudeRateLimit({ status: 'allowed_warning', rateLimitType: 'five_hour' }), undefined)
+  assert.deepEqual(parseClaudeRateLimit({ status: 'rejected', rateLimitType: 'five_hour' }), {
+    fiveHour: { remaining: 0 },
+  })
+  assert.throws(() => stream.line("You've hit your limit"), /hit your limit/)
   assert.deepEqual(
     parseClaudeRateLimit({
       unifiedWindows: {

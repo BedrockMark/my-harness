@@ -800,7 +800,7 @@ i.interrupted {
 
 .provider {
   padding: 7px 9px;
-  gap: 6px 8px;
+  gap: 5px 7px;
   flex-wrap: wrap;
   justify-content: flex-start;
   background: white;
@@ -825,6 +825,11 @@ i.interrupted {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.provider button {
+  margin-left: auto;
+  padding: 1px 4px;
+  font-size: 12px;
+}
 .provider-api {
   font-size: 10.5px;
   font-weight: 600;
@@ -847,50 +852,76 @@ i.interrupted {
   overflow-wrap: anywhere;
   line-height: 1.4;
 }
-.provider-quotas {
+.provider-quotas,
+.provider-cfg-quotas {
   width: 100%;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  padding-top: 2px;
+  gap: 14px;
+}
+.provider-cfg-quotas:not(:empty) {
+  margin-bottom: 10px;
+}
+.quota-item:only-child {
+  grid-column: 1 / -1;
 }
 .quota-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(50px, auto);
   align-items: center;
-  gap: 5px;
+  align-content: start;
+  gap: 2px 5px;
   min-width: 0;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 .quota-item.empty {
-  opacity: 0.55;
+  opacity: 0.7;
 }
 .quota-label {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--sub);
+}
+.quota-clock {
+  justify-self: center;
+  width: 14px;
+  height: 14px;
+  color: var(--sub);
+}
+.quota-time {
+  color: var(--sub);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-align: right;
 }
 .quota-bar {
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
   height: 6px;
+  min-width: 0;
   border: 0;
   border-radius: 99px;
   overflow: hidden;
   background: #e4eceb;
+}
+.quota-reset {
+  height: 4px;
 }
 .quota-bar::-webkit-progress-bar {
   background: #e4eceb;
   border-radius: 99px;
 }
 .quota-bar::-webkit-progress-value {
-  background: #879b9d;
+  background: #71858d;
   border-radius: 99px;
   transition: width 0.2s ease;
 }
 .quota-bar::-moz-progress-bar {
-  background: #879b9d;
+  background: #71858d;
   border-radius: 99px;
 }
 .quota-bar.ok::-webkit-progress-value {
@@ -912,16 +943,13 @@ i.interrupted {
   background: #cc4b3c;
 }
 .quota-val {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 660;
   color: var(--ink);
-  min-width: 30px;
   text-align: right;
 }
 .quota-val.mid {
-  color: var(--warn);
+  color: var(--cool);
 }
 .quota-val.low {
   color: var(--err);
@@ -2486,12 +2514,6 @@ dialog .actions {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-}
-.provider-cfg-quotas {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 10px;
 }
 .route-row-reset {
   padding: 2px 7px;
